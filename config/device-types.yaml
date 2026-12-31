@@ -1,0 +1,130 @@
+# Common kinds of equipment, using standard readings that most vendors support.
+# "identify" recognises a device from its SNMP description or object id. The type decides the
+# icon and what is read. Copy a type and change it for equipment with special readings.
+deviceTypes:
+  - id: switch
+    name: Switch
+    icon: switch
+    settingsUrl: "https://{address}/"
+    identify:
+      - { sysDescr: "\\b(switch|catalyst|nexus|procurve|powerconnect|edgeswitch|unifi switch|comware|ex\\d{4})\\b" }
+    metrics: &network
+      - { id: uptime, name: Uptime, oid: 1.3.6.1.2.1.1.3.0, scale: 0.00000277778, unit: h, history: false }   # hundredths of a second to hours
+      - id: port-status
+        name: Port status
+        kind: state
+        table: true
+        oid: 1.3.6.1.2.1.2.2.1.8
+        instanceNameOid: 1.3.6.1.2.1.31.1.1.1.1
+        states:
+          1: { name: Up, health: ok }
+          2: { name: Down, health: critical }
+          3: { name: Testing, health: warning }
+          4: { name: Unknown, health: unknown }
+          5: { name: Dormant, health: unknown }
+          6: { name: Not present, health: unknown }
+          7: { name: Lower layer down, health: critical }
+      - id: traffic-in
+        name: Traffic in
+        kind: counter
+        table: true
+        oid: 1.3.6.1.2.1.31.1.1.1.6
+        instanceNameOid: 1.3.6.1.2.1.31.1.1.1.1
+        scale: 0.000008    # bytes/s to Mbit/s
+        unit: Mbit/s
+        decimals: 2
+        deadband: 0.1
+      - id: traffic-out
+        name: Traffic out
+        kind: counter
+        table: true
+        oid: 1.3.6.1.2.1.31.1.1.1.10
+        instanceNameOid: 1.3.6.1.2.1.31.1.1.1.1
+        scale: 0.000008
+        unit: Mbit/s
+        decimals: 2
+        deadband: 0.1
+      - id: errors-in
+        name: Input errors
+        kind: counter
+        table: true
+        oid: 1.3.6.1.2.1.2.2.1.14
+        instanceNameOid: 1.3.6.1.2.1.31.1.1.1.1
+        unit: errors/s
+        decimals: 2
+
+  - id: router
+    name: Router or firewall
+    icon: router
+    settingsUrl: "https://{address}/"
+    identify:
+      - { sysDescr: "\\b(router|routeros|firewall|fortigate|gateway|vyos|pfsense|opnsense)\\b" }
+      - { sysObjectId: 1.3.6.1.4.1.12356 }    # Fortinet
+      - { sysObjectId: 1.3.6.1.4.1.25461 }    # Palo Alto Networks
+    metrics: *network
+
+  - id: access-point
+    name: Wireless access point
+    icon: radio
+    settingsUrl: "https://{address}/"
+    identify:
+      - { sysDescr: "\\b(access point|wireless|aironet|unifi ap|\\w*ap\\d{2,})\\b" }
+    metrics: *network
+
+  - id: ups
+    name: UPS
+    icon: battery
+    settingsUrl: "https://{address}/"
+    identify:
+      - { sysDescr: "\\b(ups|uninterruptible)\\b" }
+      - { sysObjectId: 1.3.6.1.4.1.318.1.3 }  # APC
+      - { sysObjectId: 1.3.6.1.4.1.534 }      # Eaton
+    metrics:
+      - id: power-source
+        name: Power source
+        kind: state
+        oid: 1.3.6.1.2.1.33.1.4.1.0
+        states:
+          1: { name: Other, health: unknown }
+          2: { name: None, health: critical }
+          3: { name: Mains, health: ok }
+          4: { name: Bypass, health: warning }
+          5: { name: Battery, health: critical }
+          6: { name: Booster, health: ok }
+          7: { name: Reducer, health: ok }
+      - { id: battery-charge, name: Battery charge, oid: 1.3.6.1.2.1.33.1.2.4.0, unit: "%", decimals: 0 }
+      - { id: minutes-left, name: Time on battery left, oid: 1.3.6.1.2.1.33.1.2.3.0, unit: min, decimals: 0 }
+      - { id: load, name: Load, table: true, oid: 1.3.6.1.2.1.33.1.4.4.1.5, unit: "%", decimals: 0, deadband: 1 }
+
+  - id: server
+    name: Server
+    icon: server
+    identify:
+      - { sysDescr: "\\b(linux|windows|esxi|freebsd|ubuntu|debian)\\b" }
+      - { sysObjectId: 1.3.6.1.4.1.8072.3.2 } # Net-SNMP
+      - { sysObjectId: 1.3.6.1.4.1.311.1.1 }  # Microsoft
+    metrics:
+      - { id: uptime, name: Uptime, oid: 1.3.6.1.2.1.25.1.1.0, scale: 0.00000277778, unit: h, history: false }
+      - { id: cpu, name: Processor load, table: true, oid: 1.3.6.1.2.1.25.3.3.1.2, unit: "%", decimals: 0, deadband: 1 }
+      - { id: processes, name: Processes, oid: 1.3.6.1.2.1.25.1.6.0, decimals: 0, deadband: 5 }
+
+  - id: printer
+    name: Printer
+    icon: printer
+    settingsUrl: "http://{address}/"
+    identify:
+      - { sysDescr: "\\b(printer|laserjet|officejet|jetdirect|imagerunner|bizhub|workcentre)\\b" }
+      - { sysObjectId: 1.3.6.1.4.1.11.2.3.9 } # HP
+    metrics:
+      - { id: pages, name: Pages printed, table: true, oid: 1.3.6.1.2.1.43.10.2.1.4, decimals: 0 }
+      - { id: supplies, name: Supply level, table: true, oid: 1.3.6.1.2.1.43.11.1.1.9, instanceNameOid: 1.3.6.1.2.1.43.11.1.1.6, decimals: 0 }
+
+  - id: camera
+    name: Camera
+    icon: camera
+    settingsUrl: "https://{address}/"
+    identify:
+      - { sysDescr: "\\b(camera|webcam)\\b" }
+      - { sysObjectId: 1.3.6.1.4.1.368 }      # Axis
+    metrics:
+      - { id: uptime, name: Uptime, oid: 1.3.6.1.2.1.1.3.0, scale: 0.00000277778, unit: h, history: false }

@@ -1,0 +1,64 @@
+# Settings shared by all servers. Each server's id, address, database connection and
+# secrets come from its own environment.
+system:
+  name: Airport People Mover NMS
+  cluster:
+    shards: 64             # device groups spread over the servers
+    heartbeatSeconds: 2
+    leaseSeconds: 10       # a failed server's devices move to the others after this
+  polling:
+    intervalSeconds: 5
+    timeoutSeconds: 2
+    retries: 1
+    maxConcurrent: 256
+    failuresBeforeDown: 2
+  traps:
+    enabled: true
+    address: 0.0.0.0
+    port: 162
+  storage:
+    rawRetentionDays: 14
+    summaryRetentionDays: 730    # 5-minute minimum, average and maximum
+    alarmRetentionDays: 730
+    eventRetentionDays: 90       # traps, state changes, lost connections
+  alarms:
+    keepClearedUntilAcknowledged: true
+    notifyDelaySeconds: 20     # time to recognise the cause and combine alarms before anything is sent
+  discovery:
+    allowedNetworks: ["127.0.0.0/8"]   # the simulator; replace with your equipment networks
+    maxDepth: 10
+    maxDevices: 500
+    maxConcurrent: 8
+    credentials: [sim-v2c, sim-v3]
+    useForwardingTables: true
+    addDevices: automatic              # or review: automatic finds then wait for an engineer's approval
+    ping: true                         # watch devices without SNMP by ping
+    onPortUp: true                     # look at a switch again when one of its ports comes up
+    portUpDelaySeconds: 20             # time for a new device to start and get an address
+    schedule:
+      every: daily                     # off, 30m, hourly, 6h, daily, weekly, ...
+      at: "02:00"
+      # day: sunday                    # for weekly
+      # timeZone: America/New_York     # empty uses the server's own
+      # roots: [sw-01]                 # extra starting points; earlier Discover starts are always used
+
+severities:
+  - { id: critical, name: Critical, rank: 4, color: "#D32F2F" }
+  - { id: major,    name: Major,    rank: 3, color: "#F57C00" }
+  - { id: minor,    name: Minor,    rank: 2, color: "#FBC02D" }
+  - { id: info,     name: Info,     rank: 1, color: "#1976D2" }
+
+credentials:
+  - id: sim-v2c          # for the simulator only
+    version: v2c
+    community: public
+  - id: sim-v3           # for the simulator only; it causes a plain-text warning
+    version: v3
+    user: nms
+    auth: sha256
+    authPassphrase: simulator-auth
+    privacy: aes128
+    privacyPassphrase: simulator-privacy
+  # For real equipment, keep secrets out of this file:
+  #   authPassphrase: ${env:NMS_WAYSIDE_AUTH}
+  #   privacyPassphrase: ${file:C:\nms-secrets\wayside-privacy.txt}

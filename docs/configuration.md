@@ -1,0 +1,108 @@
+# Configuration
+
+[`config`](../config) is a starting point for any organisation. It has common device types and alarm rules, and no devices. To begin:
+
+1. Put your SNMP login under `credentials`, and your networks under `discovery.allowedNetworks`, in `system.yaml`.
+2. In the app, add your main switch or router and choose **Discover**.
+
+All YAML files in the folder are read together, so split them any way you like. Changes apply within seconds. If a file
+has a mistake, the previous configuration stays in use and the app shows the problem. Put the same files on every
+server; the app warns if they differ.
+
+| What | File |
+|---|---|
+| Polling, discovery, retention, severities, credentials | `system.yaml` |
+| Equipment types: readings, units, states, how SNMP recognises them | `device-types.yaml` |
+| Icons (SVG path data) | `icons.yaml` |
+| Alarm rules, trap rules, email, webhook and pop-up channels | `alarms.yaml` |
+| Menu and dashboards | `views.yaml` |
+| Sites and devices, if you prefer files over the app; `repeat` creates many similar ones | see [samples/airport/sites](../samples/airport/sites) |
+
+`NMS_CONFIG` can name several folders, separated by semicolons. A file in a later folder replaces the one with the same
+name in an earlier folder, so your own changes can be kept apart from the standard files.
+
+Devices, settings and alerts made in the app are stored in the database and shared by all servers.
+
+Secrets can be written as `${env:NAME}` or `${file:path}`. The device types use standard
+readings. For readings that only one vendor has, add the OIDs from its MIB files.
+
+## Alarms
+
+An alarm rule with `switchPorts: true` watches switch ports. Empty ports are ignored: a port counts as used when a
+device is known on it or it has worked before.
+
+Alarms with the same cause are shown as one. An unplugged device shows as its port alarm, a failed switch as one alarm
+for the switch, and a cut cable between two switches once. The others can be shown as side effects. The main alarm takes
+the highest severity among them, and acknowledging it covers them all. A side effect is still sent to a channel that
+does not get the main alarm. This needs known links, so run Discover first.
+
+A condition can count: with `times: 4` and `withinMinutes: 60` it has to become true four times within an hour. Trap
+rules can count in the same way. An alarm from a trap that no other trap clears ends when someone acknowledges it.
+
+## Event history
+
+**Events**, and **Event history** on a device's page, list alarms, traps, state changes, lost connections and settings
+changes. They can be filtered, searched and exported. **Create alert** starts an alert from an event, and **Test on past
+data** shows when it would have been raised, using the detailed readings that are still stored (`rawRetentionDays`).
+
+All traps from known devices are kept for `eventRetentionDays`, with or without a rule. Repetitions within a minute are
+combined. Traps from unknown addresses or with a wrong login are summarised once an hour for each sender. Set
+`events: false` on a state that changes all the time, such as doors. The devices' own logs (syslog) are not collected.
+
+## Combined alerts
+
+**Add condition** in the alert form adds conditions, also on other devices. Each can be a reading, a lost connection or a
+trap. Readings of one device can be combined as "all at the same time" or "any". With traps or several devices, all
+conditions have to happen within some minutes. In the files these are `patternRules`:
+
+```yaml
+patternRules:
+  - id: power-problem
+    name: Power problem
+    withinMinutes: 5
+    inOrder: true
+    severity: major
+    steps:
+      - { device: ups-server-room, metric: battery-charge, when: below, value: 50 }
+      - { device: main-switch, oid: 1.3.6.1.6.3.1.1.5.1, label: Restarted }
+```
+
+With `countOngoing` (the default), a reading that began earlier also counts while it is still true. For `inOrder` across
+devices polled by different servers, the clocks of the servers have to agree, so use NTP. The order is only as exact as
+the polling interval.
+
+## Discovery
+
+Discovery reads the LLDP, CDP, MAC and ARP tables of each device and follows the links. It never sweeps address
+ranges, and only contacts addresses inside `system.discovery.allowedNetworks`. It runs:
+
+- **When you choose Discover** on a device. The first one also tells the schedule where to start.
+- **On a schedule:** `schedule.every` can be `off`, `hourly`, `daily`, `weekly`, or a time such as `30m`, `6h` or `2d`.
+  `at` sets the time of day, `day` the weekday and `timeZone` the time zone. The shortest interval is 5 minutes.
+- **When a switch port comes up** (`onPortUp`), after `portUpDelaySeconds`. Only that switch is read again.
+
+Devices that answer SNMP are monitored fully. Others are watched with ping if they answer it (`ping`), and are
+otherwise only shown. Automatic discoveries announce new devices through `eventRules`. With `addDevices: review`, they
+wait until an engineer approves them on their page.
+
+Limits: a basic switch may know only the hardware address of a device. Its IP address then has to come from the router,
+so start Discover from the router once if it supports SNMP. Devices behind an unmanaged switch are reported as a
+warning, because their wiring is unknown. Devices that only speak OpenMetrics have to be configured. On Linux, the
+server needs permission to use ping (`net.ipv4.ping_group_range` or `CAP_NET_RAW`), and the ICU libraries.
+
+In the network diagram, a link is green when it is up, red when the device or port at either end is down, and grey when
+its state is unknown. The labels are port names; set `showPorts: false` on a `topology` widget to hide them. A dashed
+link closes a loop, so it is a second path. The app does not know which path the switches are currently using.
+
+## Size
+
+Measured with `tools\load-test.ps1` on a 4-core laptop (i7-8650U) that also ran the simulator and the database:
+
+| 5,000 devices, 49 readings each, every 10 s | |
+|---|---|
+| Readings per second | about 25,700 |
+| Each of 2 servers | 1 CPU core, 850 MB memory |
+| Stored per second | about 8,700 |
+
+Storage at that rate would be about 70 GB a day, because every simulated traffic counter changes all the time. Set
+`deadband` or `history: false` on readings you do not need in detail, and choose `rawRetentionDays` to match.

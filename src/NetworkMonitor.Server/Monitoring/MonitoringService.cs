@@ -1,0 +1,496 @@
+using System.Collections.Concurrent;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Npgsql;
+using NetworkMonitor.Core;
+using NetworkMonitor.Core.Configuration;
+using NetworkMonitor.Server.Storage;
+
+namespace NetworkMonitor.Server.Monitoring;
+
+/// <summary>Runs this server's share of the monitoring and keeps it in step with the other servers.</summary>
+public sealed class MonitoringService(
+    NpgsqlDataSource db, ServerOptions options, ConfigStore config, AlarmStore alarmStore, HistoryStore history,
+    LiveState live, AlarmSaver saver, Notifier notifier, TrapReceiver traps, DiscoveryRunner discovery, EventLog events, EventStore eventStore, AlertTester tester, IHttpClientFactory http,
+    ILoggerFactory logs) : BackgroundService
+{
+    public const string KeyHeader = "X-Nms-Cluster-Key";
+
+    private sealed record Running(DeviceWorker Worker, string Fingerprint, CancellationTokenSource Stop, Task Task);
+
+    private readonly ILogger _log = logs.CreateLogger<MonitoringService>();
+    private readonly AlarmEngine _engine = new();
+    private readonly HistoryFilter _filter = new();
+    private readonly ConcurrentDictionary<string, Running> _workers = [];
+    private readonly ConcurrentDictionary<string, byte> _mine = [];
+    private readonly ConcurrentDictionary<string, Dictionary<string, double>> _states = [];
+    private readonly ConcurrentDictionary<string, bool> _connections = [];
+    private readonly ConcurrentDictionary<string, bool> _peersOnline = [];
+    private readonly Dictionary<string, (CancellationTokenSource Stop, Task Task)> _peers = [];
+    private readonly SemaphoreSlim _configChanged = new(0, 1);
+    private SemaphoreSlim _pollGate = null!;
+    private ClusterMembership _cluster = null!;
+    private HistoryBuffer _buffer = null!;
+    private long _polls;
+    private ActiveConfig? _reconciled;
+
+    public bool DatabaseOnline { get; private set; }
+    public bool Ready { get; private set; }
+    public long Polls => Interlocked.Read(ref _polls);
+    public int OwnedDevices => _mine.Count;
+    public HistoryBuffer Buffer => _buffer;
+    public string Version { get; } = typeof(MonitoringService).Assembly.GetName().Version?.ToString() ?? "";
+
+    public List<NodeStatus> Nodes()
+    {
+        var hash = config.Current.FilesHash;
+        return [.. _cluster.LiveNodes.Select(n => new NodeStatus(n.Id,
+            n.Id == options.NodeId || _peersOnline.GetValueOrDefault(n.Id),
+            n.Id == options.NodeId ? _cluster.Owned.Count : 0, n.ConfigHash == hash))];
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        var system = config.Current.System;
+        _pollGate = new(system.Polling.MaxConcurrent);
+        _buffer = new(history, system.Storage.BufferedReadings, logs.CreateLogger<HistoryBuffer>());
+        _cluster = new(db, () => new(options.NodeId, options.Url.ToString(), Version, config.Current.FilesHash), system.Cluster)
+        {
+            Releasing = ReleaseShards,
+        };
+        _engine.Changed += OnAlarm;
+        _engine.Configure(config.Current.Config, DateTimeOffset.UtcNow);
+        config.Changed += () => { try { _configChanged.Release(); } catch (SemaphoreFullException) { } };
+
+        // The saver and buffer outlive the rest, so the last changes are stored during shutdown.
+        using var storing = new CancellationTokenSource();
+        var storage = new[] { saver.RunAsync(storing.Token), _buffer.RunAsync(storing.Token), events.RunAsync(storing.Token) };
+        await _cluster.JoinAsync(ct);
+        DatabaseOnline = true;
+
+        await Task.WhenAll(ClusterLoop(ct), Listen(ct), Maintain(ct), Every(1, RefreshAlarms, ct), Every(1, () => CheckPatterns(ct), ct), notifier.RunAsync(ct),
+            Every(2, () => config.CheckFilesAsync(ct), ct), Every(2, () => discovery.RunDueAsync(ct), ct), traps.RunAsync(m => HandleTrap(m, forward: true), ct));
+
+        try { await _cluster.LeaveAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None); }
+        catch (Exception ex) { _log.LogWarning(ex, "Could not hand devices over; the other servers take them when the lease ends."); }
+        foreach (var peer in _peers.Values) await peer.Stop.CancelAsync();
+        await StopWorkers([.. _workers.Keys]);
+        await saver.SettleAsync(TimeSpan.FromSeconds(5));
+        try { await _buffer.FlushAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None); }
+        catch (Exception ex) { _log.LogWarning(ex, "Some readings could not be stored before stopping."); }
+        await storing.CancelAsync();
+        await Task.WhenAll(storage).ContinueWith(_ => { }, CancellationToken.None);
+        try { await events.FinishAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None); }
+        catch (Exception ex) { _log.LogWarning(ex, "Some events could not be stored before stopping."); }
+    }
+
+    private async Task Every(double seconds, Func<Task> action, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await action(); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "A background task failed and will be retried."); }
+            await Task.Delay(TimeSpan.FromSeconds(seconds), ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    private async Task ClusterLoop(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await _cluster.TickAsync(ct);
+                if (!DatabaseOnline) _log.LogInformation("The database is back.");
+                DatabaseOnline = true;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                if (DatabaseOnline) _log.LogWarning("The database is unreachable; polling continues. {Reason}", ex.Message);
+                DatabaseOnline = false;
+            }
+            catch (OperationCanceledException) { return; }
+
+            try
+            {
+                await Reconcile(ct);
+                ConnectPeers(ct);
+                Ready = true;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogError(ex, "Could not update the list of polled devices."); }
+
+            // A configuration change is applied at once instead of at the next heartbeat.
+            try
+            {
+                if (await _configChanged.WaitAsync(TimeSpan.FromSeconds(config.Current.System.Cluster.HeartbeatSeconds), ct))
+                {
+                    _engine.Configure(config.Current.Config, DateTimeOffset.UtcNow);
+                    live.KeepOnly(config.Current.Devices);
+
+                    // Updates about devices this server did not know yet were ignored, so ask for everything again.
+                    foreach (var peer in _peers.Values) await peer.Stop.CancelAsync();
+                    _peers.Clear();
+                }
+            }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    /// <summary>Starts, stops and restarts workers so they match the configuration and this server's shards.</summary>
+    private async Task Reconcile(CancellationToken ct)
+    {
+        var current = config.Current;
+        var wanted = current.Config.Devices.Where(d => _cluster.Owns(d.Id)).ToDictionary(d => d.Id);
+
+        var lost = _mine.Keys.Where(id => !wanted.ContainsKey(id)).ToList();
+        var changed = ReferenceEquals(current, _reconciled) ? [] : _workers.Where(w => wanted.TryGetValue(w.Key, out var d) && DeviceWorker.Fingerprint(d, current) != w.Value.Fingerprint)
+            .Select(w => w.Key).ToList();
+        await StopWorkers([.. lost, .. changed]);
+        Forget(lost);
+
+        var gained = wanted.Keys.Where(id => !_mine.ContainsKey(id)).ToList();
+        if (gained.Count > 0)
+        {
+            try { _engine.Restore(await alarmStore.OpenAsync(gained, ct)); }
+            catch (NpgsqlException ex) { _log.LogWarning("Open alarms could not be read, so some may be raised again: {Reason}", ex.Message); }
+            try { await SeedCounts(gained, ct); }
+            catch (NpgsqlException ex) { _log.LogWarning("Alerts that count occurrences start again from zero: {Reason}", ex.Message); }
+            foreach (var id in gained) _mine[id] = 0;
+            _log.LogInformation("Now responsible for {Count} more devices, {Total} in total.", gained.Count, _mine.Count);
+        }
+
+        foreach (var device in wanted.Values.Where(d => !_workers.ContainsKey(d.Id)))
+        {
+            var worker = new DeviceWorker(device, current, http.CreateClient("device"), _pollGate, OnPoll, _log);
+            var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _workers[device.Id] = new(worker, DeviceWorker.Fingerprint(device, current), stop, Task.Run(() => worker.RunAsync(stop.Token), ct));
+        }
+        _reconciled = current;
+    }
+
+    private async Task SeedCounts(IReadOnlyCollection<string> devices, CancellationToken ct)
+    {
+        var (minutes, metrics) = _engine.CountingNeeds();
+        if (metrics.Count == 0) return;
+        await foreach (var (device, value) in tester.ReadAsync(devices, metrics, DateTimeOffset.UtcNow.AddMinutes(-minutes), 2_000_000, ct))
+            _engine.SeedCounts(device, [value]);
+    }
+
+    private async Task ReleaseShards(IReadOnlyCollection<int> shards)
+    {
+        var ids = _mine.Keys.Where(id => shards.Contains(_cluster.ShardOf(id))).ToList();
+        await StopWorkers(ids);
+        await saver.SettleAsync(TimeSpan.FromSeconds(3));
+        Forget(ids);
+    }
+
+    private async Task StopWorkers(IReadOnlyCollection<string> ids)
+    {
+        var stopping = ids.Select(id => _workers.TryRemove(id, out var w) ? w : null).OfType<Running>().ToList();
+        foreach (var w in stopping) await w.Stop.CancelAsync();
+        await Task.WhenAll(stopping.Select(w => w.Task));
+        foreach (var w in stopping) w.Stop.Dispose();
+    }
+
+    private void Forget(IReadOnlyCollection<string> ids)
+    {
+        if (ids.Count == 0) return;
+        var leaving = ids.ToHashSet();
+        live.HandOver(_engine.Current().Where(a => leaving.Contains(a.Device)), DateTimeOffset.UtcNow);
+        _engine.Release(ids);
+        _filter.Forget(ids.ToHashSet());
+        foreach (var id in ids)
+        {
+            _mine.TryRemove(id, out _);
+            _states.TryRemove(id, out _);
+            _connections.TryRemove(id, out _);
+        }
+    }
+
+    private void OnPoll(PollResult result)
+    {
+        Interlocked.Increment(ref _polls);
+        live.Update(result.Status, options.NodeId);
+        if (!result.Device.Enabled) return;
+        if (NoteChanges(result)) discovery.PortUp(result.Device.Id);
+        _engine.Observe(result.Device, result.Status.Type, result.Readings, DateTimeOffset.UtcNow);
+        foreach (var reading in result.Readings)
+            if (reading.Definition is { } metric)
+                foreach (var v in reading.Values)
+                {
+                    var series = new SeriesKey(result.Device.Id, v.Metric, v.Instance);
+                    if (_filter.ShouldStore(series, metric, v.Value, v.Time)) _buffer.Add(new(series, v.Time, v.Value));
+                }
+    }
+
+    /// <summary>
+    /// Adds state changes and lost connections to the event history. Returns true if a port changed to
+    /// working. The first poll only sets the starting point.
+    /// </summary>
+    private bool NoteChanges(PollResult result)
+    {
+        var (id, now) = (result.Device.Id, DateTimeOffset.UtcNow);
+        if (result.Status.Connected is { } up)
+        {
+            if (_connections.TryGetValue(id, out var was) && was != up)
+                events.Add(new()
+                {
+                    Time = now, Device = id, Kind = EventKind.Connection, Source = ConfigValidator.ReachableMetric, Value = up ? 1 : 0,
+                    Text = up ? "Connected again" : $"Disconnected. {result.Status.LastError}".Trim(),
+                });
+            _connections[id] = up;
+        }
+
+        var states = _states.GetOrAdd(id, _ => []);
+        var portUp = false;
+        foreach (var reading in result.Readings.Where(r => r.Definition is { Kind: MetricKind.State }))
+            foreach (var v in reading.Values)
+            {
+                var metric = reading.Definition!;
+                var key = $"{v.Metric}|{v.Instance}";
+                if (states.TryGetValue(key, out var before) && before != v.Value)
+                {
+                    Health Of(double value) => metric.States.GetValueOrDefault((int)value)?.Health ?? Health.Unknown;
+                    portUp |= metric.Table && Of(v.Value) == Health.Ok && Of(before) != Health.Ok;
+                    if (metric.Events)
+                        events.Add(new()
+                        {
+                            Time = v.Time, Device = id, Kind = EventKind.State, Source = v.Metric, Instance = v.Instance, Value = v.Value,
+                            Text = $"{metric.Name} {v.Instance}".Trim() + $": {DeviceRules.Format(metric, before)} \u2192 {DeviceRules.Format(metric, v.Value)}",
+                        });
+                }
+                states[key] = v.Value;
+            }
+        return portUp;
+    }
+
+    private void OnAlarm(Alarm alarm, AlarmEvent happened)
+    {
+        var shard = _cluster.ShardOf(alarm.Device);
+        if (!_cluster.Owned.TryGetValue(shard, out var epoch)) return;
+        var open = alarm.ClearedAt is null
+            || alarm.AcknowledgedAt is null && config.Current.System.Alarms.KeepClearedUntilAcknowledged;
+        saver.Add(new(alarm, happened, open, shard, epoch));
+    }
+
+    private readonly Dictionary<string, (PatternEvaluator Evaluator, string Fingerprint)> _patterns = [];
+    private HashSet<string>? _knownPatterns;
+    private long _trapsRead;
+
+    /// <summary>
+    /// Follows the combined alerts whose first device this server polls. The devices of the other steps
+    /// may belong to other servers, whose readings and traps arrive through the live links.
+    /// </summary>
+    private async Task CheckPatterns(CancellationToken ct)
+    {
+        var rules = config.Current.Config.PatternRules.Where(r => r.Enabled).ToList();
+        _knownPatterns ??= [.. rules.Select(r => r.Id)];
+        var mine = rules.Where(r => _mine.ContainsKey(r.Steps[0].Device)).ToDictionary(r => r.Id);
+        foreach (var id in _patterns.Keys.Where(id => !mine.ContainsKey(id)).ToList()) _patterns.Remove(id);
+
+        var traps = live.NewTraps(ref _trapsRead);
+        foreach (var rule in mine.Values)
+        {
+            var fingerprint = JsonSerializer.Serialize(rule, NmsJson.Options);
+            if (!_patterns.TryGetValue(rule.Id, out var pattern) || pattern.Fingerprint != fingerprint)
+            {
+                pattern = (new(rule), fingerprint);
+
+                // After a restart or takeover the last minutes are read again. A new rule starts from now.
+                if (_knownPatterns.Contains(rule.Id))
+                {
+                    try
+                    {
+                        var (readings, seen) = await tester.ReadStepsAsync(rule, DateTimeOffset.UtcNow.AddMinutes(-rule.WithinMinutes - 6), ct);
+                        foreach (var (device, value) in readings.OrderBy(r => r.Value.Time)) pattern.Evaluator.Reading(device, value);
+                        foreach (var trap in seen) pattern.Evaluator.Trap(trap.Device, trap.Oid, trap.Time);
+                    }
+                    catch (NpgsqlException ex) { _log.LogWarning("The combined alert {Rule} starts without its recent history: {Reason}", rule.Name, ex.Message); }
+                }
+                _patterns[rule.Id] = pattern;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            foreach (var device in rule.Steps.Select(s => s.Device).Distinct())
+            {
+                if (live.Find(device) is not { Connected: { } up } status) continue;
+                pattern.Evaluator.Reading(device, new(ConfigValidator.ReachableMetric, "", up ? 1 : 0, now));
+                if (!up) pattern.Evaluator.Lost(device);
+                else foreach (var value in status.Values) pattern.Evaluator.Reading(device, value);
+            }
+            foreach (var trap in traps) pattern.Evaluator.Trap(trap.Device, trap.Oid, trap.Time);
+            _engine.SetPattern(rule, pattern.Evaluator.IsMet(now), now);
+        }
+        _knownPatterns = [.. rules.Select(r => r.Id)];
+    }
+
+    private Task RefreshAlarms()
+    {
+        live.SetAlarms(options.NodeId, _engine.Current());
+        var current = config.Current;
+        live.RefreshAlarms(new(current.Config, current.Devices), _cluster.LiveNodes.Select(n => n.Id).Append(options.NodeId).ToHashSet());
+
+        // Someone who has taken note of an incident does not have to acknowledge each side effect as well.
+        AcknowledgeRelated(live.Alarms.Where(a => a.AcknowledgedAt is not null).ToDictionary(a => a.Id));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Handles a trap here if this server polls the device, and otherwise passes it to the others.</summary>
+    public async Task HandleTrap(TrapMessage trap, bool forward)
+    {
+        if (_mine.ContainsKey(trap.Device) && config.Current.Devices.TryGetValue(trap.Device, out var device))
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (!events.IsNew(device.Id, trap.Stamp, trap.Oid, trap.Variables, now)) return;
+            events.AddTrap(config.Current.Config, device.Id, trap.Oid, trap.Variables, now);
+            if (config.Current.Config.PatternRules.Any(r => r.Enabled && r.Steps.Any(s => s.Device == device.Id && s.Oid == trap.Oid)))
+                live.NoteTrap(new(Guid.CreateVersion7(), device.Id, trap.Oid, now), own: true);
+            _engine.Trap(device, live.Find(device.Id)?.Type, trap.Oid, trap.Variables, now);
+            if (config.Current.Config.TrapRules.Any(r => r is { Enabled: true, Poll: true } && r.Oid == trap.Oid) && _workers.TryGetValue(device.Id, out var running))
+                running.Worker.PollNow();
+            if (trap.Oid == TrapReceiver.LinkUp) discovery.PortUp(device.Id);
+        }
+        else if (forward)
+            await Task.WhenAll(_cluster.LiveNodes.Where(n => n.Id != options.NodeId).Select(async n =>
+            {
+                try
+                {
+                    using var client = PeerClient(n, TimeSpan.FromSeconds(3));
+                    await client.PostAsJsonAsync("internal/trap", trap, NmsJson.Options);
+                }
+                catch (Exception ex) { _log.LogDebug(ex, "Could not pass a trap to {Node}.", n.Id); }
+            }));
+    }
+
+    private HttpClient PeerClient(NodeInfo node, TimeSpan timeout)
+    {
+        var client = http.CreateClient("peer");
+        client.BaseAddress = new(node.Url);
+        client.Timeout = timeout;
+        client.DefaultRequestHeaders.Add(KeyHeader, options.ClusterKey);
+        return client;
+    }
+
+    private void ConnectPeers(CancellationToken ct)
+    {
+        var nodes = _cluster.LiveNodes.Where(n => n.Id != options.NodeId).ToDictionary(n => n.Id);
+        foreach (var id in _peers.Keys.Where(id => !nodes.ContainsKey(id)).ToList())
+        {
+            _peers.Remove(id, out var gone);
+            gone.Stop.Cancel();
+            _peersOnline.TryRemove(id, out _);
+        }
+        foreach (var node in nodes.Values.Where(n => !_peers.ContainsKey(n.Id)))
+        {
+            var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _peers[node.Id] = (stop, Task.Run(() => FollowPeer(node, stop.Token), ct));
+        }
+    }
+
+    private async Task FollowPeer(NodeInfo node, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                using var client = PeerClient(node, Timeout.InfiniteTimeSpan);
+                await using var stream = await client.GetStreamAsync("internal/live", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+                using var reader = new StreamReader(stream);
+                while (await reader.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct) is { } line)
+                {
+                    var update = JsonSerializer.Deserialize<LiveUpdate>(line, NmsJson.Options)!;
+                    _peersOnline[node.Id] = true;
+                    foreach (var device in update.Devices.Where(d => !_mine.ContainsKey(d.Id) && config.Current.Devices.ContainsKey(d.Id)))
+                        live.Update(device, node.Id);
+                    live.SetAlarms(node.Id, update.Alarms ?? []);
+                    foreach (var trap in update.Traps ?? []) live.NoteTrap(trap, own: false);
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogDebug(ex, "Lost the link to {Node}.", node.Id); }
+            catch (OperationCanceledException) { return; }
+            _peersOnline[node.Id] = false;
+            await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    /// <summary>Hears about edits and acknowledgements made on other servers.</summary>
+    private async Task Listen(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await using var connection = await db.OpenConnectionAsync(ct);
+                connection.Notification += (_, e) =>
+                {
+                    if (e.Channel == ConfigStore.Topic) _ = Safely(() => config.ReloadAsync(ct));
+                    else if (Guid.TryParse(e.Payload, out var id)) _ = Safely(async () => Acknowledged(await alarmStore.GetAsync(id, ct)));
+                };
+                await using (var listen = new NpgsqlCommand($"listen {ConfigStore.Topic}; listen {AlarmStore.AcknowledgedTopic}", connection))
+                    await listen.ExecuteNonQueryAsync(ct);
+
+                // Catch up on anything missed while not listening.
+                await config.ReloadAsync(ct);
+                while (true)
+                {
+                    foreach (var alarm in (await alarmStore.OpenAsync([.. _mine.Keys], ct)).Where(a => a.AcknowledgedAt is not null)) Acknowledged(alarm);
+                    var until = DateTime.UtcNow.AddMinutes(1);
+                    while (DateTime.UtcNow < until) await connection.WaitAsync(until - DateTime.UtcNow, ct);
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogDebug(ex, "Not hearing from the database."); }
+            catch (OperationCanceledException) { return; }
+            await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    private void Acknowledged(Alarm? alarm)
+    {
+        if (alarm?.AcknowledgedAt is not { } at) return;
+        AcknowledgeRelated(new() { [alarm.Id] = alarm });
+        _engine.Acknowledge(alarm.Device, alarm.Id, alarm.AcknowledgedBy ?? "", at);
+    }
+
+    private void AcknowledgeRelated(Dictionary<Guid, Alarm> acknowledged)
+    {
+        if (acknowledged.Count == 0) return;
+        foreach (var a in live.Alarms)
+            if (a is { PartOf: { } id, AcknowledgedAt: null } && acknowledged.TryGetValue(id, out var main) && _mine.ContainsKey(a.Device))
+                _engine.Acknowledge(a.Device, a.Id, main.AcknowledgedBy ?? "", main.AcknowledgedAt!.Value);
+    }
+
+    private async Task Safely(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) { _log.LogWarning(ex, "Could not apply a change from the database."); }
+    }
+
+    private async Task Maintain(CancellationToken ct)
+    {
+        var nextCleanup = DateTime.MinValue;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await history.SummariseAsync(TimeSpan.FromSeconds(30), ct);
+                if (DateTime.UtcNow > nextCleanup)
+                {
+                    var storage = config.Current.System.Storage;
+                    foreach (var name in await history.DropExpiredAsync(storage.RawRetentionDays, storage.SummaryRetentionDays, ct))
+                        _log.LogInformation("Deleted expired history {Name}.", name);
+                    await eventStore.DropExpiredAsync(storage.EventRetentionDays, ct);
+                    await using var clean = db.CreateCommand("""
+                        delete from alarms where not is_open and raised_at < now() - $1;
+                        """);
+                    clean.Parameters.Add(new() { Value = TimeSpan.FromDays(storage.AlarmRetentionDays) });
+                    await clean.ExecuteNonQueryAsync(ct);
+                    await using var sessions = db.CreateCommand("delete from sessions where expires_at < now()");
+                    await sessions.ExecuteNonQueryAsync(ct);
+                    nextCleanup = DateTime.UtcNow.AddHours(1);
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogDebug(ex, "Database maintenance will be retried."); }
+            await Task.Delay(TimeSpan.FromSeconds(30), ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+}

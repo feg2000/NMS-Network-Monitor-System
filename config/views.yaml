@@ -1,0 +1,15 @@
+# The pages in the menu. The one with the lowest order opens first.
+# See samples/airport/views for charts, gauges, tables, device tiles and a site map.
+views:
+  - id: overview
+    name: Overview
+    type: dashboard
+    order: 0
+    columns: 4
+    widgets:
+      - { title: Network, type: topology, columnSpan: 4, rowSpan: 4 }   # click an icon for its settings
+      - { title: Active alarms, type: alarmList, columnSpan: 4 }
+
+  - { id: alarms, name: Alarms, type: alarms, order: 1 }
+  - { id: devices, name: Devices, type: devices, order: 2 }
+  - { id: events, name: Events, type: events, order: 3 }

@@ -1,0 +1,67 @@
+# The simulated airport network. All addresses are on this PC only.
+snmpPort: 1161
+community: public
+v3: { user: nms, authPassphrase: simulator-auth, privacyPassphrase: simulator-privacy }   # SHA-256, AES-128
+trapTargets: ["127.0.0.1:1162", "127.0.0.1:1163"]
+
+kinds:
+  switch:
+    sysObjectId: 1.3.6.1.4.1.32473.10.1
+    sysDescr: Example Rail industrial Ethernet switch
+    values:
+      - { oid: "1.3.6.1.2.1.31.1.1.1.6.{port}", type: counter, value: 2500000, wave: 1500000, period: 120 }
+      - { oid: "1.3.6.1.2.1.2.2.1.14.{port}", type: counter, value: 0 }
+  radio:
+    sysObjectId: 1.3.6.1.4.1.32473.10.2
+    sysDescr: Example Rail trackside radio access point
+    values:
+      - { oid: 1.3.6.1.4.1.32473.1.1.0, value: 2, wave: 1.4, period: 90 }
+      - { oid: 1.3.6.1.4.1.32473.1.2.0, value: -92, wave: 3, period: 60 }
+  ups:
+    sysObjectId: 1.3.6.1.4.1.32473.10.3
+    sysDescr: Example Power UPS 3000
+    values:
+      - { oid: 1.3.6.1.2.1.33.1.2.1.0, value: 2 }
+      - { oid: 1.3.6.1.2.1.33.1.2.4.0, value: 100 }
+      - { oid: 1.3.6.1.2.1.33.1.4.4.1.5.1, value: 42, wave: 8, period: 200 }
+
+devices:
+  - { id: sw-01, address: 127.0.1.1, kind: switch, ports: 8 }
+  - { id: sw-02, address: 127.0.1.2, kind: switch, ports: 8 }
+  - { id: sw-03, address: 127.0.1.3, kind: switch, ports: 8 }
+  - { id: sw-04, address: 127.0.1.4, kind: switch, ports: 8, v3: true }
+  - { id: radio-01, address: 127.0.2.1, kind: radio, ports: 1 }
+  - { id: radio-02, address: 127.0.2.2, kind: radio, ports: 1 }
+  - { id: radio-03, address: 127.0.2.3, kind: radio, ports: 1 }
+  - { id: ups-01, address: 127.0.3.1, kind: ups, ports: 1, lldp: false }
+  - { id: ups-02, address: 127.0.3.2, kind: ups, ports: 1, lldp: false }
+  - { id: ups-03, address: 127.0.3.3, kind: ups, ports: 1, lldp: false }
+  - { id: camera-01, address: 127.0.5.1, ports: 1, lldp: false }   # no kind: does not answer SNMP
+  - { id: sensor-01, address: 127.0.5.2, ports: 1, lldp: false, unplugged: true }
+
+# Switches form a ring, as is common beside the track.
+links:
+  - [sw-01, 1, sw-02, 1]
+  - [sw-02, 2, sw-03, 1]
+  - [sw-03, 2, sw-04, 1]
+  - [sw-04, 2, sw-01, 2]
+  - [sw-01, 3, radio-01, 1]
+  - [sw-02, 3, radio-02, 1]
+  - [sw-03, 3, radio-03, 1]
+  - [sw-01, 4, ups-01, 1]
+  - [sw-02, 4, ups-02, 1]
+  - [sw-03, 4, ups-03, 1]
+  - [sw-04, 5, camera-01, 1]
+  - [sw-03, 6, sensor-01, 1]
+
+vehicles: { count: 4, network: 127.0.4.0, port: 9100, loopSeconds: 180 }
+
+# Repeats, so there is always something to see.
+faults:
+  cycleSeconds: 300
+  events:
+    - { at: 40, for: 40, device: sw-02, port: 3 }          # port down, with traps
+    - { at: 110, for: 40, device: radio-03, offline: true }
+    - { at: 180, for: 60, device: ups-02, oid: 1.3.6.1.2.1.33.1.2.4.0, value: 35 }
+    - { at: 210, for: 10, device: sw-01, trap: 1.3.6.1.4.1.32473.10.1.0.7, text: Power supply 2 failed }   # there is no rule for this one
+    - { at: 250, for: 30, device: sensor-01, plugIn: true }   # stays connected after that

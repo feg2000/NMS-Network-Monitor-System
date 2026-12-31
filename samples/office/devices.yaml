@@ -1,0 +1,6 @@
+# Only the main switch is given. Open it and choose Discover to find everything else.
+sites:
+  - { id: office, name: Office }
+
+devices:
+  - { id: main-switch, name: Main switch, type: auto, site: office, address: 127.0.10.1, port: 1161, credential: default }

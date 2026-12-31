@@ -1,0 +1,59 @@
+sites:
+  - { id: airport, name: Airport }
+  - { id: terminal-1, name: Terminal 1, parent: airport }
+  - { id: terminal-2, name: Terminal 2, parent: airport }
+  - { id: terminal-3, name: Terminal 3, parent: airport }
+  - { id: parking-4, name: Parking, parent: airport }
+  - { id: fleet, name: Vehicles, parent: airport }
+
+# "repeat" creates one device per number; {n} or {n:00} is replaced by that number.
+devices:
+  - id: sw-{n:00}
+    name: Station {n} switch
+    type: wayside-switch
+    site: terminal-{n}
+    address: 127.0.1.{n}
+    port: 1161
+    credential: sim-v2c
+    tags: [wayside, network]
+    repeat: { from: 1, to: 3 }
+
+  - id: sw-04
+    name: Parking switch
+    type: auto             # recognised over SNMP
+    site: parking-4
+    address: 127.0.1.4
+    port: 1161
+    credential: sim-v3
+    tags: [wayside, network]
+
+  - id: radio-{n:00}
+    name: Station {n} radio
+    type: wayside-radio
+    site: terminal-{n}
+    address: 127.0.2.{n}
+    port: 1161
+    credential: sim-v2c
+    parent: sw-{n:00}
+    tags: [wayside, wireless]
+    repeat: { from: 1, to: 3 }
+
+  - id: ups-{n:00}
+    name: Station {n} UPS
+    type: ups
+    site: terminal-{n}
+    address: 127.0.3.{n}
+    port: 1161
+    credential: sim-v2c
+    parent: sw-{n:00}
+    tags: [wayside, power]
+    repeat: { from: 1, to: 3 }
+
+  - id: vehicle-{n:00}
+    name: Vehicle {n}
+    type: vehicle
+    site: fleet
+    address: 127.0.4.{n}
+    tags: [onboard]
+    attributes: { fleetNumber: "APM-{n:000}" }
+    repeat: { from: 1, to: 4 }

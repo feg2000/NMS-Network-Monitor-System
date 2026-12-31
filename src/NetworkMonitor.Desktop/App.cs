@@ -1,0 +1,332 @@
+using System.Globalization;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Notifications;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
+using NetworkMonitor.Core;
+using NetworkMonitor.Core.Configuration;
+using NetworkMonitor.Desktop.Controls;
+using NetworkMonitor.Desktop.Views;
+
+namespace NetworkMonitor.Desktop;
+
+public sealed class App : Application
+{
+    public override void Initialize()
+    {
+        Styles.Add(new FluentTheme());
+        RequestedThemeVariant = ThemeVariant.Dark;
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.MainWindow = new MainWindow(DesktopSettings.Load());
+        base.OnFrameworkInitializationCompleted();
+    }
+
+    [STAThread]
+    public static void Main(string[] args) =>
+        AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont().LogToTrace().StartWithClassicDesktopLifetime(args);
+}
+
+public sealed class MainWindow : Window
+{
+    private readonly DesktopSettings _settings;
+    private CancellationTokenSource? _following;
+
+    public MainWindow(DesktopSettings settings)
+    {
+        _settings = settings;
+        Title = "Network Monitor";
+        (Width, Height, MinWidth, MinHeight) = (1440, 900, 1000, 640);
+        Background = Palette.Background;
+        FontFamily = new("fonts:Inter#Inter, $Default");
+        if (settings.FullScreen) WindowState = WindowState.FullScreen;
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.F11) WindowState = WindowState == WindowState.FullScreen ? WindowState.Normal : WindowState.FullScreen;
+        };
+        Closed += (_, _) => _following?.Cancel();
+        ShowLogin(null);
+    }
+
+    private void ShowLogin(string? message)
+    {
+        _following?.Cancel();
+        var client = new NmsClient(_settings.Servers);
+        var name = new TextBox { Text = _settings.UserName, Width = 300 };
+        var password = new TextBox { PasswordChar = '•', Width = 300 };
+        var problem = Ui.Text(message ?? "", 13, Palette.Down);
+        Button button = null!;
+        async Task SignIn()
+        {
+            button.IsEnabled = false;
+            problem.Text = "";
+            await AppState.Try(async () =>
+            {
+                await client.LoginAsync(name.Text ?? "", password.Text ?? "");
+                var state = new AppState(client, client.Session!.Role);
+                state.SetConfig(await client.GetConfigAsync());
+                ShowMain(client, state);
+            }, text => problem.Text = text);
+            button.IsEnabled = true;
+        }
+        button = Ui.Button("Sign in", () => _ = SignIn(), primary: true);
+        button.IsDefault = true;
+        var form = Ui.Column(Ui.Text("Network Monitor", 26, bold: true), Ui.Field("Name", name), Ui.Field("Password", password), button, problem);
+        form.Width = 300;
+        form.HorizontalAlignment = HorizontalAlignment.Center;
+        form.VerticalAlignment = VerticalAlignment.Center;
+        Content = form;
+        name.AttachedToVisualTree += (_, _) => (string.IsNullOrEmpty(name.Text) ? name : password).Focus();
+    }
+
+    private void ShowMain(NmsClient client, AppState state)
+    {
+        var shell = new Shell(state, client.Session!.Name, _settings.StartView, async () =>
+        {
+            ShowLogin(null);
+            await Task.CompletedTask;
+        });
+        Content = shell;
+        Title = state.Config.SystemName;
+
+        var popups = new WindowNotificationManager(this) { Position = NotificationPosition.BottomRight, MaxItems = 4 };
+        state.NewAlarm += alarm =>
+        {
+            if (!state.Config.Channels.Any(c => c.Type == ChannelType.Desktop && alarm.Channels.Contains(c.Id))) return;
+            popups.Show(new Notification(state.Severity(alarm.Severity)?.Name ?? alarm.Severity, alarm.Message,
+                state.Rank(alarm.Severity) >= 3 ? NotificationType.Error : NotificationType.Warning, TimeSpan.FromSeconds(12), () => state.OpenDevice?.Invoke(alarm.Device)));
+        };
+
+        CancellationTokenSource? stream = null;
+        var stop = _following = new();
+        shell.WatchChanged += () => stream?.Cancel();
+        _ = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                stream = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                try
+                {
+                    await client.FollowAsync(shell.Watch, update => Dispatcher.UIThread.Post(async () =>
+                    {
+                        if (stop.IsCancellationRequested) return;
+                        if (update.ConfigVersion != state.Config.Version)
+                            await AppState.Try(async () => state.SetConfig(await client.GetConfigAsync()), _ => { });
+                        state.Apply(update);
+                    }), stream.Token);
+                }
+                catch (ApiException ex)
+                {
+                    Dispatcher.UIThread.Post(() => ShowLogin(ex.Message));
+                    return;
+                }
+                catch (OperationCanceledException) { }
+                if (stream.IsCancellationRequested) continue;   // the screen changed, so reconnect at once
+                Dispatcher.UIThread.Post(state.SetUnlinked);
+                await Task.Delay(500);
+            }
+        });
+    }
+}
+
+/// <summary>Navigation, header and the current screen.</summary>
+public sealed class Shell : UserControl
+{
+    private readonly AppState _state;
+    private readonly StackPanel _menu = new() { Spacing = 2, Margin = new(8) };
+    private readonly ContentControl _screen = new() { Margin = new(8), HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly StackPanel _counts = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly TextBlock _title = Ui.Text("", 18, bold: true), _link = Ui.Text("", 12, Palette.Muted), _warning = Ui.Text("", 13, Brushes.White);
+    private readonly Border _banner;
+    private string _view = "";
+    private string? _device;
+    private string _menuVersion = "";
+
+    public Shell(AppState state, string user, string startView, Func<Task> signOut)
+    {
+        _state = state;
+        state.OpenDevice = OpenDevice;
+        state.OpenEvents = OpenEvents;
+        state.OpenAlert = OpenAlert;
+        _banner = new() { Background = Palette.Down, Padding = new(12, 6), Child = _warning, IsVisible = false };
+
+        var header = new DockPanel { Background = Palette.Panel, Height = 54 };
+        var right = Ui.Row(_link, Ui.Text($"{user} ({state.Role})", 13), Ui.Button("Sign out", () => _ = signOut()));
+        right.Margin = new(0, 0, 14, 0);
+        _title.Margin = new(16, 0, 24, 0);
+        DockPanel.SetDock(right, Dock.Right);
+        DockPanel.SetDock(_title, Dock.Left);
+        header.Children.AddRange([right, _title, _counts]);
+
+        var side = new Border { Background = Palette.Panel, Width = 190, Child = new ScrollViewer { Content = _menu }, Margin = new(0, 1, 0, 0) };
+        var page = new DockPanel();
+        DockPanel.SetDock(header, Dock.Top);
+        DockPanel.SetDock(_banner, Dock.Top);
+        DockPanel.SetDock(side, Dock.Left);
+        page.Children.AddRange([header, _banner, side, _screen]);
+        Content = page;
+
+        state.Updated += Refresh;
+        state.ConfigChanged += () => Rebuild();
+        _view = state.Config.Views.Any(v => v.Id == startView) ? startView : state.Config.Views.FirstOrDefault()?.Id ?? "";
+        Rebuild();
+        Refresh();
+    }
+
+    /// <summary>Raised when the screen needs different readings from the server.</summary>
+    public event Action? WatchChanged;
+    public WatchRequest Watch { get; private set; } = new();
+    public Control? Screen => _screen.Content as Control;
+
+    private void Rebuild()
+    {
+        if (_menuVersion == _state.Config.Version) return;
+        _menuVersion = _state.Config.Version;
+        BuildMenu();
+
+        // An open settings form is kept, so a colleague's change does not erase what is being typed.
+        if (_device is null) OpenView(_view);
+    }
+
+    private void BuildMenu()
+    {
+        _menu.Children.Clear();
+        foreach (var view in _state.Config.Views)
+        {
+            var button = Ui.Button(view.Name, () => OpenView(view.Id));
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.HorizontalContentAlignment = HorizontalAlignment.Left;
+            button.Background = view.Id == _view && _device is null ? Palette.PanelLight : Brushes.Transparent;
+            button.Padding = new(12, 9);
+            _menu.Children.Add(button);
+        }
+    }
+
+    public void OpenView(string id)
+    {
+        if (_state.Config.Views.FirstOrDefault(v => v.Id == id) is not { } view) return;
+        (_view, _device) = (id, null);
+        BuildMenu();
+        SetWatch(new()
+        {
+            Metrics = [.. view.Widgets.SelectMany(w => w.TileMetrics.Append(w.Metric ?? "")).Concat(view.Vehicles.Select(v => v.PositionMetric))
+                .Concat(view.Widgets.Any(w => w.Type == WidgetType.Topology)
+                    ? _state.Config.DeviceTypes.SelectMany(t => t.Metrics).Where(m => m is { Kind: MetricKind.State, Table: true }).Select(m => m.Id) : [])
+                .Where(m => m.Length > 0).Distinct()],
+        });
+        _screen.Content = view.Type switch
+        {
+            ViewType.Map => new SystemMap(_state, view),
+            ViewType.Alarms => new AlarmList(_state, view.Match, compact: false),
+            ViewType.Events => new EventsPage(_state, null, null),
+            ViewType.Devices => new DeviceList(_state, view.Match, AddDevice),
+            _ => new Dashboard(_state, view),
+        };
+    }
+
+    public void OpenDevice(string id)
+    {
+        _device = id;
+        BuildMenu();
+        SetWatch(new() { Devices = [id] });
+        _screen.Content = new DevicePage(_state, id, () => OpenView(_view));
+    }
+
+    private void OpenEvents(string? device)
+    {
+        if (device is null) return;
+        _device = device;
+        BuildMenu();
+        SetWatch(new());
+        _screen.Content = new EventsPage(_state, device, () => OpenDevice(device));
+    }
+
+    private void OpenAlert(AlertStart start)
+    {
+        // The same screen comes back afterwards, so a search or a scroll position is not lost.
+        var (screen, device, watch) = (_screen.Content, _device, Watch);
+        _device = "";   // keeps the form open when a colleague changes the configuration
+        _screen.Content = new AlertPage(_state, start, devices => SetWatch(new() { Devices = devices }), message =>
+        {
+            _device = device;
+            SetWatch(watch);
+            _screen.Content = screen;
+            if (message is null) return;
+            (screen as DevicePage)?.Report(message);
+            (screen as EventsPage)?.Report(message);
+        });
+    }
+
+    private void SetWatch(WatchRequest watch)
+    {
+        Watch = watch;
+        WatchChanged?.Invoke();
+    }
+
+    private void AddDevice()
+    {
+        var name = new TextBox();
+        var address = new TextBox { PlaceholderText = "10.20.0.1" };
+        var port = new TextBox { Text = "161" };
+        var credential = Ui.Choice(_state.Config.CredentialIds, c => c, _state.Config.CredentialIds.FirstOrDefault());
+        var site = Ui.Choice(["", .. _state.Config.Sites.Select(s => s.Id)], s => s.Length == 0 ? "None" : _state.SiteName(s), "");
+        var problem = Ui.Text("", 13, Palette.Down);
+        var form = Ui.Column(Ui.Text("Add device", 20, bold: true),
+            Ui.Text("Add the main switch here, then use Discover on its page to find everything connected to it.", 13, Palette.Muted),
+            Ui.Field("Name", name), Ui.Field("Address", address), Ui.Field("SNMP port", port), Ui.Field("SNMP credential", credential), Ui.Field("Site", site),
+            Ui.Row(Ui.Button("Add device", async () =>
+            {
+                var id = string.Concat((name.Text ?? "").Trim().ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '-')).Trim('-');
+                if (id.Length == 0 || string.IsNullOrWhiteSpace(address.Text)) { problem.Text = "A name and an address are required."; return; }
+                if (!int.TryParse(port.Text, out var number)) { problem.Text = "The port must be a whole number."; return; }
+                await AppState.Try(async () =>
+                {
+                    await _state.Client.AddDeviceAsync(new()
+                    {
+                        Id = id, Name = name.Text!.Trim(), Address = address.Text.Trim(), Port = number, Type = ConfigValidator.AutoType,
+                        Credential = (string?)credential.SelectedItem, Site = site.SelectedItem is string { Length: > 0 } s ? s : null,
+                    });
+                    _state.SetConfig(await _state.Client.GetConfigAsync());
+                    OpenDevice(id);
+                }, text => problem.Text = text);
+            }, primary: true), Ui.Button("Cancel", () => OpenView(_view))), problem);
+        form.Width = 420;
+        form.HorizontalAlignment = HorizontalAlignment.Left;
+        form.Margin = new(12);
+        _screen.Content = new ScrollViewer { Content = form };
+    }
+
+    private void Refresh()
+    {
+        _title.Text = _state.Config.SystemName;
+        _counts.Children.Clear();
+        foreach (var s in _state.Config.Severities.OrderByDescending(s => s.Rank))
+        {
+            var count = _state.Alarms.Count(a => a.Severity == s.Id && a.ClearedAt is null && !a.Suppressed);
+            _counts.Children.Add(new Border
+            {
+                BorderBrush = _state.SeverityBrush(s.Id), BorderThickness = new(0, 0, 0, 3), Background = count > 0 ? Palette.PanelLight : Brushes.Transparent,
+                Padding = new(10, 4), Height = 34, CornerRadius = new(4), Child = Ui.Text($"{s.Name} {count}", 13, count > 0 ? Palette.Text : Palette.Muted, bold: count > 0),
+            });
+        }
+
+        var last = _state.Last;
+        _link.Text = last is null ? "Connecting" : $"{last.Node}, {last.Time.ToLocalTime().ToString("T", CultureInfo.CurrentCulture)}";
+        _warning.Text = last is null ? ""
+            : !_state.Linked ? "The link to the servers is lost. What you see may be out of date. Reconnecting..."
+            : !last.DatabaseOnline ? "The database is unreachable. Monitoring continues, but changes cannot be saved."
+            : last.ConfigIssues?.FirstOrDefault(i => i.StartsWith("Error")) is { } issue ? $"The configuration files have an error, so the previous configuration is still in use. {issue}"
+            : last.Nodes?.Any(n => !n.SameConfig) == true ? "The servers have different configuration files. Copy the same files to all of them."
+            : "";
+        _banner.IsVisible = _warning.Text.Length > 0;
+        (_screen.Content as ILive)?.Refresh();
+    }
+}

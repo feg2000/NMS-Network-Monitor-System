@@ -1,0 +1,24 @@
+# Vehicles publish OpenMetrics over HTTP. Monitoring only: nothing here controls a vehicle.
+deviceTypes:
+  - id: vehicle
+    name: Vehicle
+    icon: vehicle
+    protocol: openMetrics
+    port: 9100
+    path: /metrics
+    intervalSeconds: 2
+    metrics:
+      - { id: position, name: Position, sample: vehicle_position_percent, unit: "%" }
+      - { id: speed, name: Speed, sample: vehicle_speed_kmh, unit: km/h }
+      - { id: radio-signal, name: Radio signal, sample: vehicle_radio_rssi_dbm, instanceLabel: radio, unit: dBm }
+      - { id: battery-voltage, name: Battery voltage, sample: vehicle_battery_volts, unit: V }
+      - { id: cabin-temperature, name: Cabin temperature, sample: vehicle_cabin_temperature_celsius, unit: "°C" }
+      - id: doors
+        name: Doors
+        kind: state
+        sample: vehicle_door_state
+        events: false        # doors open at every stop, which would fill the event history
+        states:
+          0: { name: Closed, health: ok }
+          1: { name: Open, health: ok }
+          2: { name: Fault, health: critical }

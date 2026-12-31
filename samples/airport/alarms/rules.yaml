@@ -1,0 +1,105 @@
+# Message placeholders: {device} {site} {rule} {instance} {value} {unit} {values}
+alarmRules:
+  - id: device-unreachable
+    name: Device unreachable
+    metric: reachable        # built in for every device
+    when: equal
+    value: 0
+    severity: critical
+    message: "{device} is not responding"
+
+  - id: port-down
+    name: Port down
+    match: { types: [wayside-switch] }
+    metric: port-status
+    when: equal
+    value: 2
+    severity: major
+    switchPorts: true        # ignores empty ports, and combines this with alarms about the connected device
+    message: "{device}: port {instance} is down"
+    connectedMessage: "{connected} disconnected from {device}, port {instance}"
+
+  - id: radio-signal-weak
+    name: Weak radio signal
+    match: { types: [vehicle] }
+    metric: radio-signal
+    when: below
+    value: -78
+    clearValue: -74          # must recover past this before the alarm clears
+    forSeconds: 5
+    severity: minor
+    message: "{device}: radio {instance} signal is {value} {unit}"
+
+  - id: ups-battery-low
+    name: UPS battery low
+    match: { tags: [power] }
+    metric: battery-charge
+    when: below
+    value: 50
+    clearValue: 60
+    severity: major
+    message: "{device}: battery at {value}{unit}"
+
+  - id: door-fault
+    name: Door fault
+    match: { types: [vehicle] }
+    metric: doors
+    when: equal
+    value: 2
+    severity: critical
+    message: "{device}: door fault"
+
+  # Several conditions: combine can be "all" or "any".
+  - id: stopped-doors-open
+    name: Stopped with doors open
+    match: { types: [vehicle] }
+    combine: all
+    conditions:
+      - { metric: speed, when: below, value: 1 }
+      - { metric: doors, when: equal, value: 1 }
+    forSeconds: 45
+    severity: minor
+    message: "{device} has stood with its doors open: {values}"
+
+  # Counting: how often a condition became true within a period.
+  - id: port-unstable
+    name: Port unstable
+    match: { types: [wayside-switch] }
+    conditions:
+      - { metric: port-status, when: equal, value: 2, times: 4, withinMinutes: 60 }
+    severity: minor
+    message: "{device}: port {instance} keeps going down ({values})"
+
+trapRules:
+  # A switch says that a port changed: read it at once instead of waiting for the next poll.
+  # The rule port-down above then raises or clears the alarm.
+  - { id: port-went-down, name: Port went down, oid: 1.3.6.1.6.3.1.1.5.3, poll: true }
+  - { id: port-came-up, name: Port came up, oid: 1.3.6.1.6.3.1.1.5.4, poll: true }
+  # Other traps can raise and clear alarms themselves:
+  # - { id: fan-failed, name: Fan failed, oid: 1.3.6.1.4.1.9999.1, severity: major, message: "{device}: fan failed" }
+  # - { id: fan-ok, name: Fan OK, oid: 1.3.6.1.4.1.9999.2, clears: fan-failed }
+
+# Things the system itself notices. They stay until someone acknowledges them.
+# Message placeholders: {device} {address} {site} {parent} {port}
+eventRules:
+  - id: new-device
+    name: New device
+    event: deviceDiscovered          # only for automatic discoveries
+    severity: minor
+    notify: [popup]
+    message: "New device {device} on {parent}, port {port}"
+
+notificationChannels:
+  - { id: popup, name: Desktop pop-up, type: desktop }
+  # - id: maintenance-email
+  #   name: Maintenance email
+  #   type: email
+  #   smtpHost: mail.example.com
+  #   from: nms@example.com
+  #   to: [maintenance@example.com]
+  #   user: nms
+  #   password: ${env:NMS_SMTP_PASSWORD}
+  # - { id: control-room, name: Control room webhook, type: webhook, url: "${env:NMS_WEBHOOK_URL}" }
+
+notificationRules:
+  - { id: serious, severities: [critical, major], on: [raised], channels: [popup] }

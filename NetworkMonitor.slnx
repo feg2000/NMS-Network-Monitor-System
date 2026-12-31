@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NetworkMonitor.Core/NetworkMonitor.Core.csproj" />
+    <Project Path="src/NetworkMonitor.Desktop/NetworkMonitor.Desktop.csproj" />
+    <Project Path="src/NetworkMonitor.Server/NetworkMonitor.Server.csproj" />
+    <Project Path="src/NetworkMonitor.Simulator/NetworkMonitor.Simulator.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NetworkMonitor.Tests/NetworkMonitor.Tests.csproj" />
+  </Folder>
+</Solution>

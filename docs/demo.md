@@ -1,0 +1,72 @@
+# Running the demo
+
+The demo runs everything on one Windows PC with simulated devices. It does not contact your network, and it needs no
+administrator rights.
+
+## What you need
+
+- Windows 10 or 11
+- The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- An internet connection the first time, to download the packages and a portable PostgreSQL
+- Free TCP ports 5080, 5081 and 55432
+
+## Start
+
+```powershell
+git clone https://github.com/feg2000/NMS-Network-Monitor-System.git
+cd NMS-Network-Monitor-System
+powershell -ExecutionPolicy Bypass -File tools\run-demo.ps1
+```
+
+The first start takes a few minutes. The script then opens the app and prints the password. Sign in as `admin`. The
+password is made up for your PC and is also saved in `.tools\demo-password.txt`.
+
+Closing the app stops everything. Devices, alarms and history are kept for the next time.
+
+## The office
+
+The app starts with a single switch, like a new installation would.
+
+1. Open **Devices > Main switch** and choose **Discover**. Nine more devices appear on the **Overview**.
+2. Watch the network diagram. A link turns red when a port or device goes down.
+3. Open **Events** to see what happened, and choose **Create alert** on a line. **Add condition** adds more conditions,
+   also on other devices. **Test on past data** shows when the alert would have been raised.
+
+These faults repeat every seven minutes:
+
+| After | Fault |
+|---|---|
+| 1:30 | The printer on floor 1 is unplugged for 40 seconds |
+| 2:50 | The UPS runs on battery for a minute |
+| 4:20 | Access point 2 stops answering for 45 seconds |
+| 5:30 | The main switch reports a failed power supply. No alert exists for this one, so you can create it. |
+| 6:10 | A new printer is plugged in on floor 2 and is found by itself. This happens once after each start. |
+
+## The airport
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\run-demo.ps1 -Sample airport
+```
+
+This is a people mover with four vehicles, stations and its own dashboards. **System map** shows the vehicles moving.
+It is the same program with other configuration files; see [samples/airport](../samples/airport). It has its own
+database, so the two demos do not mix. Close one before starting the other.
+
+![System map with four vehicles](images/airport-map.png)
+
+## See one server take over from the other
+
+The demo runs two servers. The script prints a `Stop-Process` command that stops the first one. Within about ten
+seconds the second one polls all devices, and the app continues without a new sign-in.
+
+## Start again from nothing
+
+Close the app and delete `.tools\demo-office` or `.tools\demo-data` (airport). The password stays the same.
+
+## If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| "Port ... is in use" | A demo is already running. Close its app. If there is none, another program uses the port. |
+| The app says that no server can be reached | Wait a few seconds. Then look in `.tools\logs`, first at `nms-a.err.log` and `nms-a.log`. |
+| "The build failed" | Check that `dotnet --version` shows 10.0.400 or later. |

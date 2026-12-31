@@ -1,0 +1,70 @@
+# The view with the lowest order opens first.
+views:
+  - id: overview
+    name: Overview
+    type: dashboard
+    order: 0
+    columns: 4
+    widgets:
+      - title: All devices
+        type: deviceOverview
+        groupBy: site          # none, site, type, tag or status
+        tileMetrics: [speed, position, clients, battery-charge, uptime, ping-time]
+        columnSpan: 4
+        rowSpan: 3
+      - { title: Network, type: topology, columnSpan: 4, rowSpan: 3 }   # click an icon for its settings
+      - { title: Active alarms, type: alarmList, columnSpan: 4 }
+
+  - id: map
+    name: System map
+    type: map
+    order: 1
+    width: 1000
+    height: 500
+    paths:
+      - id: loop
+        color: "#546E7A"
+        thickness: 8
+        closed: true
+        points: [[150, 120], [850, 120], [920, 250], [850, 380], [150, 380], [80, 250]]
+    nodes:
+      # Beside the guideway, so vehicles never cover the station icons
+      - { site: terminal-1, x: 250, y: 50 }
+      - { site: terminal-2, x: 700, y: 50 }
+      - { site: terminal-3, x: 700, y: 450 }
+      - { site: parking-4, x: 250, y: 450 }
+    vehicles:
+      - { match: { types: [vehicle] }, path: loop, positionMetric: position, positionMax: 100 }
+
+  - id: network
+    name: Network
+    type: dashboard
+    order: 2
+    columns: 1
+    widgets:
+      - { title: Discovered network, type: topology, rowSpan: 5 }
+
+  - { id: alarms, name: Alarms, type: alarms, order: 3 }
+  - { id: devices, name: Devices, type: devices, order: 4 }
+  - { id: events, name: Events, type: events, order: 4 }
+
+  - id: fleet
+    name: Fleet
+    type: dashboard
+    order: 5
+    columns: 4
+    widgets:
+      - { title: Speed, type: gauge, metric: speed, match: { types: [vehicle] }, min: 0, max: 60, columnSpan: 4 }
+      - { title: Radio signal, type: chart, metric: radio-signal, match: { types: [vehicle] }, columnSpan: 2, rowSpan: 2 }
+      - { title: Battery voltage, type: chart, metric: battery-voltage, match: { types: [vehicle] }, columnSpan: 2, rowSpan: 2 }
+
+  - id: wayside
+    name: Wayside network
+    type: dashboard
+    order: 6
+    columns: 4
+    widgets:
+      - { title: Port status, type: table, metric: port-status, match: { types: [wayside-switch] }, columnSpan: 2, rowSpan: 2 }
+      - { title: Traffic in, type: chart, metric: traffic-in, match: { types: [wayside-switch] }, columnSpan: 2, rowSpan: 2 }
+      - { title: UPS charge, type: gauge, metric: battery-charge, match: { tags: [power] }, min: 0, max: 100, columnSpan: 2 }
+      - { title: Wayside alarms, type: alarmList, match: { tags: [wayside] }, columnSpan: 2 }

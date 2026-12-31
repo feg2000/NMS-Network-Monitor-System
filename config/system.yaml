@@ -1,0 +1,60 @@
+# Settings shared by all servers. Each server's id, address, database connection and
+# secrets come from its own environment.
+system:
+  name: Network Monitor
+  cluster:
+    shards: 64             # device groups spread over the servers
+    heartbeatSeconds: 2
+    leaseSeconds: 10       # a failed server's devices move to the others after this
+  polling:
+    intervalSeconds: 30
+    timeoutSeconds: 2
+    retries: 1
+    maxConcurrent: 256
+    failuresBeforeDown: 2
+  traps:                   # where the servers listen; each device has to be told to send here
+    enabled: true
+    address: 0.0.0.0       # all network connections of the server
+    port: 162
+  storage:
+    rawRetentionDays: 14
+    summaryRetentionDays: 730    # 5-minute minimum, average and maximum
+    alarmRetentionDays: 730
+    eventRetentionDays: 90       # traps, state changes, lost connections
+  alarms:
+    keepClearedUntilAcknowledged: true
+    notifyDelaySeconds: 20       # time to recognise the cause and combine alarms before anything is sent
+  discovery:
+    allowedNetworks: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]   # nothing else is ever contacted
+    maxDepth: 10
+    maxDevices: 500
+    maxConcurrent: 8
+    credentials: [default]
+    useForwardingTables: true
+    addDevices: automatic              # or review: automatic finds then wait for an engineer's approval
+    ping: true                         # watch devices without SNMP by ping
+    onPortUp: true                     # look at a switch again when one of its ports comes up
+    portUpDelaySeconds: 30             # time for a new device to start and get an address
+    schedule:
+      every: daily                     # off, 30m, hourly, 6h, daily, weekly, ...
+      at: "02:00"
+      # day: sunday                    # for weekly
+      # timeZone: America/New_York     # empty uses the server's own
+
+severities:
+  - { id: critical, name: Critical, rank: 4, color: "#D32F2F" }
+  - { id: major,    name: Major,    rank: 3, color: "#F57C00" }
+  - { id: minor,    name: Minor,    rank: 2, color: "#FBC02D" }
+  - { id: info,     name: Info,     rank: 1, color: "#1976D2" }
+
+# SNMP logins, read-only. "public" is only what many devices are delivered with: change it.
+credentials:
+  - { id: default, version: v2c, community: public }
+  # Better, where the equipment supports it. Keep secrets out of this file:
+  # - id: secure
+  #   version: v3
+  #   user: nms
+  #   auth: sha256
+  #   authPassphrase: ${env:NMS_SNMP_AUTH}
+  #   privacy: aes128
+  #   privacyPassphrase: ${env:NMS_SNMP_PRIVACY}

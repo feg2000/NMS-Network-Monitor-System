@@ -1,0 +1,86 @@
+# Message placeholders: {device} {site} {rule} {instance} {value} {unit} {values}
+alarmRules:
+  - id: device-unreachable
+    name: Device unreachable
+    metric: reachable        # built in for every device
+    when: equal
+    value: 0
+    severity: critical
+    message: "{device} is not responding"
+
+  - id: port-down
+    name: Port down
+    match: { types: [switch, router, access-point] }
+    metric: port-status
+    when: equal
+    value: 2
+    severity: major
+    switchPorts: true        # ignores empty ports, and combines this with alarms about the connected device
+    message: "{device}: port {instance} is down"
+    connectedMessage: "{connected} disconnected from {device}, port {instance}"
+
+  - id: port-unstable
+    name: Port unstable
+    match: { types: [switch, router] }
+    conditions:
+      - { metric: port-status, when: equal, value: 2, times: 4, withinMinutes: 60 }
+    severity: minor
+    message: "{device}: port {instance} keeps going down ({values})"
+
+  - id: ups-on-battery
+    name: UPS on battery
+    metric: power-source
+    when: equal
+    value: 5
+    forSeconds: 10
+    severity: major
+    message: "{device} is running on battery"
+
+  - id: ups-battery-low
+    name: UPS battery low
+    metric: battery-charge
+    when: below
+    value: 50
+    clearValue: 60           # must recover past this before the alarm clears
+    severity: critical
+    message: "{device}: battery at {value}{unit}"
+
+  - id: high-cpu
+    name: High processor load
+    metric: cpu
+    when: above
+    value: 90
+    clearValue: 80
+    forSeconds: 300
+    severity: minor
+    message: "{device}: processor {instance} at {value}{unit}"
+
+trapRules:
+  # A switch says that a port changed: read it at once instead of waiting for the next poll.
+  - { id: port-went-down, name: Port went down, oid: 1.3.6.1.6.3.1.1.5.3, poll: true }
+  - { id: port-came-up, name: Port came up, oid: 1.3.6.1.6.3.1.1.5.4, poll: true }
+
+# Things the system itself notices. They stay until someone acknowledges them.
+# Message placeholders: {device} {address} {site} {parent} {port}
+eventRules:
+  - id: new-device
+    name: New device
+    event: deviceDiscovered          # only for automatic discoveries
+    severity: minor
+    notify: [popup]
+    message: "New device {device} on {parent}, port {port}"
+
+notificationChannels:
+  - { id: popup, name: Desktop pop-up, type: desktop }
+  # - id: it-email
+  #   name: IT email
+  #   type: email
+  #   smtpHost: mail.example.com
+  #   from: monitor@example.com
+  #   to: [it@example.com]
+  #   user: monitor
+  #   password: ${env:NMS_SMTP_PASSWORD}
+  # - { id: chat, name: Team chat webhook, type: webhook, url: "${env:NMS_WEBHOOK_URL}" }
+
+notificationRules:
+  - { id: serious, severities: [critical, major], on: [raised], channels: [popup] }

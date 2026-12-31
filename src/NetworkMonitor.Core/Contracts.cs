@@ -1,0 +1,233 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using NetworkMonitor.Core.Configuration;
+
+namespace NetworkMonitor.Core;
+
+/// <summary>What the device reported about itself over SNMP.</summary>
+public sealed record DeviceIdentity(string? SysObjectId, string? SysDescr, string? SysName);
+
+public sealed record MetricValue(string Metric, string Instance, double Value, DateTimeOffset Time);
+
+/// <summary>All current rows of one metric.</summary>
+public sealed record MetricReading(string Metric, MetricDef? Definition, IReadOnlyList<MetricValue> Values);
+
+public sealed record DeviceStatus
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+
+    /// <summary>The type whose metrics are polled; null while an "auto" device is unrecognised.</summary>
+    public string? Type { get; init; }
+    public string? DetectedType { get; init; }
+    public string Icon { get; init; } = "device";
+    public string? Site { get; init; }
+    public string Address { get; init; } = "";
+    public int Port { get; init; }
+    public string? Parent { get; init; }
+    public bool Enabled { get; init; }
+
+    /// <summary>Null until the first poll finishes.</summary>
+    public bool? Connected { get; init; }
+    public DateTimeOffset? LastSeen { get; init; }
+    public string? LastError { get; init; }
+    public DeviceIdentity? Identity { get; init; }
+    public string? SettingsUrl { get; init; }
+    public List<string> Tags { get; init; } = [];
+    public Dictionary<string, string> Attributes { get; init; } = [];
+    public List<MetricValue> Values { get; init; } = [];
+}
+
+public sealed record Alarm
+{
+    /// <summary>Identifies this occurrence; Key stays the same each time the condition recurs.</summary>
+    public Guid Id { get; init; } = Guid.CreateVersion7();
+    public required string Key { get; init; }
+    public required string Rule { get; init; }
+    public required string Device { get; init; }
+    public string Instance { get; init; } = "";
+    public required string Severity { get; init; }
+    public required string Message { get; init; }
+
+    /// <summary>Channel ids the latest event was routed to.</summary>
+    public List<string> Channels { get; init; } = [];
+    public DateTimeOffset RaisedAt { get; init; }
+    public DateTimeOffset? ClearedAt { get; init; }
+    public DateTimeOffset? AcknowledgedAt { get; init; }
+    public string? AcknowledgedBy { get; init; }
+
+    /// <summary>True for a side effect of another problem, which has its own alarm.</summary>
+    public bool Suppressed { get; init; }
+
+    /// <summary>The alarm that stands for the whole incident.</summary>
+    public Guid? PartOf { get; init; }
+}
+
+public sealed record NodeStatus(string Id, bool Online, int Shards, bool SameConfig);
+
+/// <summary>What a screen wants to follow. Status of every device is always included.</summary>
+public sealed record WatchRequest
+{
+    /// <summary>Metrics wanted from every device.</summary>
+    public List<string> Metrics { get; init; } = [];
+
+    /// <summary>Devices whose every metric is wanted.</summary>
+    public List<string> Devices { get; init; } = [];
+}
+
+/// <summary>One line of the live stream. It is sent every second, so silence means the link is lost.</summary>
+public sealed record LiveUpdate
+{
+    public required string Node { get; init; }
+    public DateTimeOffset Time { get; init; }
+
+    /// <summary>True for the first update, which replaces everything known before.</summary>
+    public bool Full { get; init; }
+    public bool DatabaseOnline { get; init; }
+    public required string ConfigVersion { get; init; }
+
+    /// <summary>Problems in the latest files. If any are errors, the previous configuration is still running.</summary>
+    public List<string>? ConfigIssues { get; init; }
+    public List<NodeStatus>? Nodes { get; init; }
+
+    /// <summary>Only devices that changed.</summary>
+    public List<DeviceStatus> Devices { get; init; } = [];
+    public List<string> Removed { get; init; } = [];
+
+    /// <summary>Between servers only: recent traps that combined alerts wait for.</summary>
+    public List<TrapSeen>? Traps { get; init; }
+
+    /// <summary>All open alarms, or null if nothing changed.</summary>
+    public List<Alarm>? Alarms { get; init; }
+}
+
+public enum EventKind { State, Connection, Trap, AlarmRaised, AlarmCleared, AlarmAcknowledged, Change }
+
+/// <summary>One line of the event history.</summary>
+public sealed record EventItem
+{
+    public DateTimeOffset Time { get; init; }
+
+    /// <summary>Empty for a trap from an unknown sender and for changes that are not about one device.</summary>
+    public string Device { get; init; } = "";
+    public EventKind Kind { get; init; }
+    public string Text { get; init; } = "";
+
+    /// <summary>The metric, trap OID or alarm rule it came from.</summary>
+    public string Source { get; init; } = "";
+    public string Instance { get; init; } = "";
+    public double? Value { get; init; }
+
+    /// <summary>How often it happened between Time and LastTime.</summary>
+    public int Count { get; init; } = 1;
+    public DateTimeOffset? LastTime { get; init; }
+    public string? Severity { get; init; }
+    public string? User { get; init; }
+    public Dictionary<string, string>? Detail { get; init; }
+}
+
+public sealed record EventQuery
+{
+    public string? Device { get; init; }
+    public DateTimeOffset From { get; init; }
+    public DateTimeOffset To { get; init; }
+
+    /// <summary>Empty means all.</summary>
+    public List<EventKind> Kinds { get; init; } = [];
+    public string? Search { get; init; }
+    public int Offset { get; init; }
+    public int Limit { get; init; } = 200;
+}
+
+public sealed record EventPage(List<EventItem> Items, bool More);
+
+public sealed record AlertTestRequest(AlarmRuleDef Rule, double Days);
+public sealed record PatternTestRequest(PatternRuleDef Rule, double Days);
+
+/// <summary>A trap that a combined alert waits for, passed between servers.</summary>
+public sealed record TrapSeen(Guid Id, string Device, string Oid, DateTimeOffset Time);
+public sealed record Firing(string Device, string Message, DateTimeOffset From, DateTimeOffset? To);
+
+/// <summary>What an alert would have done with past readings. The newest firings come first.</summary>
+public sealed record AlertTestResult(int Count, DateTimeOffset Since, int Devices, bool Partial, List<Firing> Firings);
+
+public enum Role { Viewer, Operator, Engineer, Admin }
+public sealed record LoginRequest(string Name, string Password);
+public sealed record LoginResponse(string Token, string Name, Role Role, DateTimeOffset ExpiresAt);
+public sealed record UserRequest(string? Password, Role Role, bool Disabled);
+public sealed record UserInfo(string Name, Role Role, bool Disabled);
+
+public sealed record DeviceSettings(DeviceOverride Values, bool FromFile);
+public sealed record DiscoveryRequest(string Device);
+public sealed record FoundDevice(string Key, string Name, string? Address, string? Description, string Icon,
+    bool AnswersSnmp, string? ExistingId, string? Note);
+public sealed record DiscoveryStatus
+{
+    public bool Running { get; init; }
+    public string Root { get; init; } = "";
+    public string Message { get; init; } = "";
+    public int Found { get; init; }
+
+    /// <summary>True when the devices are waiting for approval.</summary>
+    public bool NeedsApproval { get; init; }
+    public List<FoundDevice> Devices { get; init; } = [];
+    public List<string> Warnings { get; init; } = [];
+
+    /// <summary>The schedule in words, or "off".</summary>
+    public string Schedule { get; init; } = "off";
+    public DateTimeOffset? NextRun { get; init; }
+    public bool OnPortUp { get; init; }
+    public List<DiscoveryRun> History { get; init; } = [];
+}
+
+public enum DiscoveryReason { Manual, PortUp, Schedule }
+public sealed record DiscoveryRun(DateTimeOffset StartedAt, DiscoveryReason Reason, string Root, int Found, int Added, string Message);
+
+/// <summary>Attributes that discovery puts on the devices it adds.</summary>
+public static class DiscoveryAttributes
+{
+    public const string From = "discoveredFrom", At = "discoveredAt", Chassis = "chassis", Icon = "icon", Description = "description";
+
+    /// <summary>Type to use once an engineer approves the device.</summary>
+    public const string Awaiting = "awaitingApprovalAs";
+}
+
+/// <summary>The part of the configuration that screens need. It never contains credentials.</summary>
+public sealed record UiConfig
+{
+    public required string Version { get; init; }
+    public required string SystemName { get; init; }
+    public List<SeverityDef> Severities { get; init; } = [];
+    public List<DeviceTypeDef> DeviceTypes { get; init; } = [];
+    public List<SiteDef> Sites { get; init; } = [];
+    public List<ViewDef> Views { get; init; } = [];
+    public Dictionary<string, string> Icons { get; init; } = [];
+    public List<string> CredentialIds { get; init; } = [];
+    public List<LinkDef> Links { get; init; } = [];
+    public List<AlarmRuleDef> AlarmRules { get; init; } = [];
+
+    /// <summary>Rules created in the app, which can be edited there. The rest come from files.</summary>
+    public List<string> EditableRules { get; init; } = [];
+    public List<TrapRuleDef> TrapRules { get; init; } = [];
+    public List<string> EditableTrapRules { get; init; } = [];
+    public List<PatternRuleDef> PatternRules { get; init; } = [];
+    public List<string> EditablePatternRules { get; init; } = [];
+    public List<ChannelInfo> Channels { get; init; } = [];
+}
+
+public sealed record HistoryPoint(DateTimeOffset Time, double Value);
+public sealed record HistorySeries(string Device, string Instance, List<HistoryPoint> Points);
+/// <summary>A channel without its addresses or secrets.</summary>
+public sealed record ChannelInfo(string Id, string Name, ChannelType Type);
+
+public static class NmsJson
+{
+    public static readonly JsonSerializerOptions Options = Configure(new(JsonSerializerDefaults.Web));
+
+    public static JsonSerializerOptions Configure(JsonSerializerOptions options)
+    {
+        options.Converters.Add(new JsonStringEnumConverter());
+        options.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+        return options;
+    }
+}
