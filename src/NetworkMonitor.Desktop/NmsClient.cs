@@ -46,6 +46,10 @@ public interface INmsClient
     Task StartDiscoveryAsync(string device);
     Task<DiscoveryStatus> GetDiscoveryAsync();
     Task AddDiscoveredAsync(List<string> keys);
+    Task<List<UserInfo>> GetUsersAsync();
+    Task SaveUserAsync(string name, UserRequest user);
+    Task DeleteUserAsync(string name);
+    Task ChangePasswordAsync(PasswordChange change);
 }
 
 public sealed record HistoryPointView(DateTimeOffset Time, double Min, double Avg, double Max);
@@ -132,6 +136,18 @@ public sealed class NmsClient : INmsClient
         using var response = await Send(HttpMethod.Post, "api/login", new LoginRequest(name, password));
         Session = await response.Content.ReadFromJsonAsync<LoginResponse>(NmsJson.Options);
     }
+
+    public Task<SignInOptions> GetSignInAsync() => Get<SignInOptions>("api/sign-in");
+    public async Task LoginCompanyAsync(CompanyLogin login)
+    {
+        Session = null;
+        Session = await Post<LoginResponse>("api/login/company", login);
+    }
+
+    public Task<List<UserInfo>> GetUsersAsync() => Get<List<UserInfo>>("api/users");
+    public Task SaveUserAsync(string name, UserRequest user) => Do(HttpMethod.Put, $"api/users/{Uri.EscapeDataString(name)}", user);
+    public Task DeleteUserAsync(string name) => Do(HttpMethod.Delete, $"api/users/{Uri.EscapeDataString(name)}");
+    public Task ChangePasswordAsync(PasswordChange change) => Do(HttpMethod.Post, "api/password", change);
 
     public Task<UiConfig> GetConfigAsync() => Get<UiConfig>("api/config");
     public Task<List<HistorySeriesView>> GetHistoryAsync(string metric, IEnumerable<string> devices, double minutes) =>

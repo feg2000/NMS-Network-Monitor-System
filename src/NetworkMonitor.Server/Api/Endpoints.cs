@@ -41,7 +41,7 @@ public static class Endpoints
             allowed = options.MetricsToken is { } expected
                 ? SameSecret(Bearer(http), expected)
                 : IPAddress.IsLoopback(http.Connection.RemoteIpAddress ?? IPAddress.None);
-        else if (path.StartsWithSegments("/health") || path == "/api/login") allowed = true;
+        else if (path.StartsWithSegments("/health") || path == "/api/login" || path == "/api/login/company" || path == "/api/sign-in") allowed = true;
         else if (http.GetEndpoint()?.Metadata.GetMetadata<Requires>() is { } requires && Bearer(http) is { } token
             && await accounts.CheckAsync(token, http.RequestAborted) is { } user)
         {
@@ -68,6 +68,18 @@ public static class Endpoints
             await accounts.LoginAsync(request, http.Connection.RemoteIpAddress?.ToString() ?? "", http.RequestAborted) is { } session
                 ? Results.Json(session, NmsJson.Options)
                 : Results.Problem("The name or password is wrong, or the account is locked.", statusCode: 401)).RequireRateLimiting("login");
+        app.MapGet("/api/sign-in", async (CompanySignIn company, HttpContext http) =>
+            Results.Json(new SignInOptions(await company.InfoAsync(http.RequestAborted)), NmsJson.Options)).RequireRateLimiting("sign-in");
+        app.MapPost("/api/login/company", async (CompanyLogin login, CompanySignIn company, Accounts accounts, HttpContext http) =>
+        {
+            var (user, problem) = await company.CheckAsync(login, http.RequestAborted);
+            LoginResponse? session = null;
+            if (user is not null) (session, problem) = await accounts.LoginCompanyAsync(user, http.Connection.RemoteIpAddress?.ToString() ?? "", http.RequestAborted);
+            return session is not null ? Results.Json(session, NmsJson.Options) : Results.Problem(problem, statusCode: 401);
+        }).RequireRateLimiting("login");
+        app.MapPost("/api/password", async (PasswordChange change, Accounts accounts, HttpContext http) =>
+            await accounts.ChangePasswordAsync((string)http.Items[TokenItem]!, change, http.Actor(), http.RequestAborted) is { } problem
+                ? Results.Problem(problem, statusCode: 400) : Results.NoContent()).For(Role.Viewer).RequireRateLimiting("login");
         app.MapPost("/api/logout", (Accounts accounts, HttpContext http) =>
             accounts.LogoutAsync((string)http.Items[TokenItem]!, http.RequestAborted)).For(Role.Viewer);
 
@@ -215,9 +227,12 @@ public static class Endpoints
         app.MapPut("/api/users/{name}", async (string name, UserRequest request, Accounts accounts, HttpContext http) =>
             await accounts.SaveAsync(name, request, http.Actor(), http.RequestAborted) is { } problem
                 ? Results.Problem(problem, statusCode: 400) : Results.NoContent()).For(Role.Admin);
+        app.MapDelete("/api/users/{name}", async (string name, Accounts accounts, HttpContext http) =>
+            await accounts.DeleteAsync(name, http.Actor(), http.RequestAborted) is { } problem
+                ? Results.Problem(problem, statusCode: 400) : Results.NoContent()).For(Role.Admin);
 
         app.MapGet("/internal/live", StreamPeer);
-        app.MapPost("/internal/trap", (TrapMessage trap, MonitoringService m) => m.HandleTrap(trap, forward: false));
+        app.MapPost("/internal/messages", (List<DeviceMessage> messages, MonitoringService m) => messages.Select(m.Take).ToList());
         app.MapGet("/metrics", Metrics);
     }
 
@@ -281,7 +296,7 @@ public static class Endpoints
         });
     }
 
-    private static IResult Metrics(LiveState live, MonitoringService m, ServerOptions options, AlarmSaver saver, TrapReceiver traps)
+    private static IResult Metrics(LiveState live, MonitoringService m, ServerOptions options, AlarmSaver saver, TrapReceiver traps, LogReceiver deviceLogs)
     {
         Dictionary<string, string> node = new() { ["node"] = options.NodeId };
         List<MetricSample> samples =
@@ -294,6 +309,8 @@ public static class Endpoints
             new("nms_alarm_changes_waiting", node, saver.Waiting),
             new("nms_traps_accepted", node, traps.Accepted),
             new("nms_traps_rejected", node, traps.Rejected),
+            new("nms_logs_accepted", node, deviceLogs.Accepted),
+            new("nms_logs_rejected", node, deviceLogs.Rejected),
         ];
         foreach (var d in live.All)
         {

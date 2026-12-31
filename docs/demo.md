@@ -6,11 +6,16 @@ administrator rights.
 ## What you need
 
 - Windows 10 or 11
-- The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- An internet connection the first time, to download the packages and a portable PostgreSQL
+- An internet connection the first time, for a portable PostgreSQL
 - Free TCP ports 5080, 5081 and 55432
 
 ## Start
+
+**With the download:** get the `win-x64` file from [Releases](https://github.com/feg2000/NMS-Network-Monitor-System/releases), choose *Extract All*, and start
+**Run office demo** in the folder. Windows may warn that the publisher is unknown, because the programs are not signed.
+Choose *More info*, then *Run anyway*.
+
+**From the source**, with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
 
 ```powershell
 git clone https://github.com/feg2000/NMS-Network-Monitor-System.git
@@ -18,7 +23,7 @@ cd NMS-Network-Monitor-System
 powershell -ExecutionPolicy Bypass -File tools\run-demo.ps1
 ```
 
-The first start takes a few minutes. The script then opens the app and prints the password. Sign in as `admin`. The
+The first start takes a few minutes. Then the app opens, and the window behind it shows the password. Sign in as `admin`. The
 password is made up for your PC and is also saved in `.tools\demo-password.txt`.
 
 Closing the app stops everything. Devices, alarms and history are kept for the next time.
@@ -36,6 +41,7 @@ These faults repeat every seven minutes:
 
 | After | Fault |
 |---|---|
+| 1:00 | The router reports a failed sign-in in its log. Only **Events** shows it. |
 | 1:30 | The printer on floor 1 is unplugged for 40 seconds |
 | 2:50 | The UPS runs on battery for a minute |
 | 4:20 | Access point 2 stops answering for 45 seconds |
@@ -43,6 +49,8 @@ These faults repeat every seven minutes:
 | 6:10 | A new printer is plugged in on floor 2 and is found by itself. This happens once after each start. |
 
 ## The airport
+
+Start **Run airport demo** in the download, or from the source:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\run-demo.ps1 -Sample airport

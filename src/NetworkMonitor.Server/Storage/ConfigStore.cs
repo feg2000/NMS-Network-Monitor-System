@@ -23,6 +23,8 @@ public sealed class ActiveConfig(NmsConfig config, ManagedState managed, string 
     public string Version => version;
     public Dictionary<string, DeviceDef> Devices { get; } = config.Devices.ToDictionary(d => d.Id);
     public Dictionary<string, DeviceTypeDef> Types { get; } = config.DeviceTypes.ToDictionary(t => t.Id);
+    public ILookup<string, DeviceDef> ByAddress { get; } = config.Devices.Where(d => d.Enabled && d.Address.Length > 0).ToLookup(d => d.Address);
+    public int LeastLogLevel { get; } = Array.IndexOf(LogText.Levels, config.System?.Logs.Level);
 
     /// <summary>Shared by all devices that use the credential, because deriving SNMPv3 keys is slow.</summary>
     public SnmpAccess Access(string credential) => _access.GetOrAdd(credential, id => new(_credentials[id]));
@@ -181,6 +183,15 @@ public sealed class ConfigStore(NpgsqlDataSource db, ServerOptions options, ILog
             await using (var connection = await db.OpenConnectionAsync(ct))
             await using (var tx = await connection.BeginTransactionAsync(ct))
             {
+                // The history shows what was deleted by its name.
+                var detail = changes.Count == 1 ? bodies[0] : null;
+                if (changes is [{ Body: null } removed])
+                {
+                    await using var find = new NpgsqlCommand("select body::text from config_items where kind = $1 and id = $2", connection)
+                        { Parameters = { new() { Value = removed.Kind }, new() { Value = removed.Id } } };
+                    detail = await find.ExecuteScalarAsync(ct) as string;
+                }
+
                 await using var batch = new NpgsqlBatch(connection);
                 for (var i = 0; i < changes.Count; i++)
                 {
@@ -201,7 +212,7 @@ public sealed class ConfigStore(NpgsqlDataSource db, ServerOptions options, ILog
                             { Parameters = { new() { Value = kind }, new() { Value = id } } });
                 }
                 foreach (var command in also ?? []) batch.BatchCommands.Add(command);
-                batch.BatchCommands.Add(AuditLog.Entry(actor, action, target, changes.Count == 1 ? bodies[0] : null));
+                batch.BatchCommands.Add(AuditLog.Entry(actor, action, target, detail));
                 batch.BatchCommands.Add(new($"select pg_notify('{Topic}', '')"));
                 await batch.ExecuteNonQueryAsync(ct);
                 await tx.CommitAsync(ct);

@@ -17,11 +17,18 @@ system:
     enabled: true
     address: 0.0.0.0       # all network connections of the server
     port: 162
+  logs:                    # the devices' own messages (syslog, UDP); tell each device to send them here
+    enabled: true
+    address: 0.0.0.0
+    port: 514
+    level: notice          # less important ones are ignored: emergency, alert, critical, error, warning, notice, info, debug
+    maxPerMinute: 100      # different messages kept from one device; more are only counted
   storage:
     rawRetentionDays: 14
     summaryRetentionDays: 730    # 5-minute minimum, average and maximum
     alarmRetentionDays: 730
     eventRetentionDays: 90       # traps, state changes, lost connections
+    logRetentionDays: 30
   alarms:
     keepClearedUntilAcknowledged: true
     notifyDelaySeconds: 20       # time to recognise the cause and combine alarms before anything is sent

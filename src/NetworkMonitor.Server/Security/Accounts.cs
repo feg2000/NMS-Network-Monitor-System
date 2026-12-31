@@ -60,7 +60,7 @@ public sealed class Accounts(NpgsqlDataSource db, ServerOptions options, ILogger
         string? stored = null;
         var (role, blocked) = (Role.Viewer, false);
         await using (var find = db.CreateCommand(
-            "select id, password_hash, role, disabled or coalesce(locked_until > now(), false) from users where name = $1"))
+            "select id, password_hash, role, disabled or coalesce(locked_until > now(), false) from users where name = $1 and external_id is null"))
         {
             find.Parameters.Add(new() { Value = request.Name });
             await using var r = await find.ExecuteReaderAsync(ct);
@@ -88,17 +88,57 @@ public sealed class Accounts(NpgsqlDataSource db, ServerOptions options, ILogger
             return null;
         }
 
+        return await StartSessionAsync(id, request.Name, role, company: false, actor, ct);
+    }
+
+    /// <summary>
+    /// Signs in someone whom the company's sign-in vouches for, and adds the account the first time. It is found
+    /// by its permanent id, never by name, so nobody gets into another person's account by having the same name.
+    /// </summary>
+    public async Task<(LoginResponse? Session, string? Problem)> LoginCompanyAsync(CompanyUser user, string address, CancellationToken ct)
+    {
+        long id = 0;
+        string? name = null;
+        var disabled = false;
+        await using (var update = db.CreateCommand("update users set role = $2 where external_id = $1 returning id, name, disabled"))
+        {
+            update.Parameters.Add(new() { Value = user.ExternalId });
+            update.Parameters.Add(new() { Value = user.Role.ToString() });
+            await using var r = await update.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct)) (id, name, disabled) = (r.GetInt64(0), r.GetString(1), r.GetBoolean(2));
+        }
+        foreach (var free in name is null ? new[] { user.Name, $"{user.Name} (company)" } : [])
+        {
+            await using var add = db.CreateCommand("insert into users (name, role, external_id) values ($1, $2, $3) on conflict do nothing returning id");
+            add.Parameters.Add(new() { Value = free });
+            add.Parameters.Add(new() { Value = user.Role.ToString() });
+            add.Parameters.Add(new() { Value = user.ExternalId });
+            if (await add.ExecuteScalarAsync(ct) is not long added) continue;
+            (id, name) = (added, free);
+            break;
+        }
+        var actor = new Actor(name ?? user.Name, address);
+        if (name is null || disabled)
+        {
+            await AuditLog.WriteAsync(db, actor, "login-failed", disabled ? "blocked" : "name in use", ct);
+            return (null, disabled ? "Your account is blocked." : "Another account already has your name. Ask an administrator.");
+        }
+        return (await StartSessionAsync(id, name, user.Role, company: true, actor, ct), null);
+    }
+
+    private async Task<LoginResponse> StartSessionAsync(long id, string name, Role role, bool company, Actor actor, CancellationToken ct)
+    {
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var expires = DateTimeOffset.UtcNow + SessionLength;
         await using (var batch = db.CreateBatch())
         {
-            batch.BatchCommands.Add(new("update users set failed_logins = 0, locked_until = null where id = $1") { Parameters = { new() { Value = id } } });
+            batch.BatchCommands.Add(new("update users set failed_logins = 0, locked_until = null, last_login = now() where id = $1") { Parameters = { new() { Value = id } } });
             batch.BatchCommands.Add(new("insert into sessions (token_hash, user_id, expires_at) values ($1, $2, $3)")
                 { Parameters = { new() { Value = TokenHash(token) }, new() { Value = id }, new() { Value = expires } } });
             batch.BatchCommands.Add(AuditLog.Entry(actor, "login", ""));
             await batch.ExecuteNonQueryAsync(ct);
         }
-        return new(token, request.Name, role, expires);
+        return new(token, name, role, expires, company);
     }
 
     private static byte[] TokenHash(string token) => SHA256.HashData(Encoding.UTF8.GetBytes(token));
@@ -142,36 +182,83 @@ public sealed class Accounts(NpgsqlDataSource db, ServerOptions options, ILogger
 
     public async Task<List<UserInfo>> ListAsync(CancellationToken ct)
     {
-        await using var command = db.CreateCommand("select name, role, disabled from users order by name");
+        await using var command = db.CreateCommand("select name, role, disabled, external_id is not null, coalesce(locked_until > now(), false), last_login from users order by name");
         await using var r = await command.ExecuteReaderAsync(ct);
         var users = new List<UserInfo>();
-        while (await r.ReadAsync(ct)) users.Add(new(r.GetString(0), Enum.Parse<Role>(r.GetString(1)), r.GetBoolean(2)));
+        while (await r.ReadAsync(ct)) 
+            users.Add(new(r.GetString(0), Enum.Parse<Role>(r.GetString(1)), r.GetBoolean(2), r.GetBoolean(3), r.GetBoolean(4), r.IsDBNull(5) ? null : r.GetFieldValue<DateTimeOffset>(5)));
         return users;
+    }
+
+    /// <summary>One administrator has to have a password, to get in when the company sign-in does not work.</summary>
+    private static async Task<string?> AdminMissing(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var admins = new NpgsqlCommand("select exists (select 1 from users where role = 'Admin' and not disabled and external_id is null)", connection);
+        return await admins.ExecuteScalarAsync(ct) is true ? null : "At least one administrator with a password must remain.";
+    }
+
+    public async Task<string?> DeleteAsync(string name, Actor actor, CancellationToken ct)
+    {
+        if (name == actor.Name) return "You cannot delete your own account.";
+        await using var connection = await db.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using (var delete = new NpgsqlCommand("delete from users where name = $1", connection) { Parameters = { new() { Value = name } } })
+            if (await delete.ExecuteNonQueryAsync(ct) == 0) return "This account does not exist.";
+        if (await AdminMissing(connection, ct) is { } missing) return missing;
+        await using (var batch = new NpgsqlBatch(connection))
+        {
+            batch.BatchCommands.Add(AuditLog.Entry(actor, "delete-user", name));
+            await batch.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return null;
+    }
+
+    /// <summary>Changes the caller's own password and ends their other sessions. Returns a problem, or null.</summary>
+    public async Task<string?> ChangePasswordAsync(string token, PasswordChange change, Actor actor, CancellationToken ct)
+    {
+        if (CheckPassword(change.New) is { } problem) return problem;
+        string? stored;
+        await using (var find = db.CreateCommand("select password_hash from users where name = $1") )
+        {
+            find.Parameters.Add(new() { Value = actor.Name });
+            stored = await find.ExecuteScalarAsync(ct) as string;
+        }
+        if (stored is null) return "Your password is managed by the company sign-in.";
+        if (!Verify(change.Current, stored)) return "The current password is wrong.";
+        await using var batch = db.CreateBatch();
+        batch.BatchCommands.Add(new("update users set password_hash = $2 where name = $1") { Parameters = { new() { Value = actor.Name }, new() { Value = Hash(change.New) } } });
+        batch.BatchCommands.Add(new("delete from sessions where user_id = (select id from users where name = $1) and token_hash <> $2")
+            { Parameters = { new() { Value = actor.Name }, new() { Value = TokenHash(token) } } });
+        batch.BatchCommands.Add(AuditLog.Entry(actor, "change-password", ""));
+        await batch.ExecuteNonQueryAsync(ct);
+        return null;
     }
 
     /// <summary>Creates or changes an account and signs it out everywhere. Returns a problem, or null.</summary>
     public async Task<string?> SaveAsync(string name, UserRequest request, Actor actor, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 100) return "A name of up to 100 characters is required.";
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 100 || name.Contains('/')) return "A name of up to 100 characters without / is required.";
         if (request.Password is not null && CheckPassword(request.Password) is { } problem) return problem;
 
         await using var connection = await db.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
         await using (var save = new NpgsqlCommand(request.Password is null
-            ? "update users set role = $2, disabled = $3 where name = $1"
+            ? "update users set role = case when external_id is null then $2 else role end, disabled = $3 where name = $1"
             : """
               insert into users (name, role, disabled, password_hash) values ($1, $2, $3, $4)
               on conflict (name) do update set role = $2, disabled = $3, password_hash = $4, failed_logins = 0, locked_until = null
+                  where users.external_id is null
               """, connection))
         {
             save.Parameters.Add(new() { Value = name });
             save.Parameters.Add(new() { Value = request.Role.ToString() });
             save.Parameters.Add(new() { Value = request.Disabled });
             if (request.Password is not null) save.Parameters.Add(new() { Value = Hash(request.Password) });
-            if (await save.ExecuteNonQueryAsync(ct) == 0) return "A new account needs a password.";
+            if (await save.ExecuteNonQueryAsync(ct) == 0) 
+                return request.Password is null ? "A new account needs a password." : "This is a company account, so its password cannot be set here.";
         }
-        await using (var admins = new NpgsqlCommand("select exists (select 1 from users where role = 'Admin' and not disabled)", connection))
-            if (await admins.ExecuteScalarAsync(ct) is not true) return "At least one administrator must remain.";
+        if (await AdminMissing(connection, ct) is { } missing) return missing;
         await using (var batch = new NpgsqlBatch(connection))
         {
             batch.BatchCommands.Add(new("delete from sessions where user_id = (select id from users where name = $1)") { Parameters = { new() { Value = name } } });

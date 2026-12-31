@@ -8,10 +8,14 @@ using NetworkMonitor.Server.Storage;
 
 namespace NetworkMonitor.Server.Monitoring;
 
+/// <summary>A trap or a log message on its way to the server that polls the device.</summary>
+/// <param name="Age">Seconds since it arrived. A time would depend on the clocks of the servers.</param>
+public sealed record DeviceMessage(TrapMessage? Trap, LogMessage? Log, double Age = 0);
+
 /// <summary>Runs this server's share of the monitoring and keeps it in step with the other servers.</summary>
 public sealed class MonitoringService(
     NpgsqlDataSource db, ServerOptions options, ConfigStore config, AlarmStore alarmStore, HistoryStore history,
-    LiveState live, AlarmSaver saver, Notifier notifier, TrapReceiver traps, DiscoveryRunner discovery, EventLog events, EventStore eventStore, AlertTester tester, IHttpClientFactory http,
+    LiveState live, AlarmSaver saver, Notifier notifier, TrapReceiver traps, LogReceiver deviceLogs, DiscoveryRunner discovery, EventLog events, EventStore eventStore, AlertTester tester, IHttpClientFactory http,
     ILoggerFactory logs) : BackgroundService
 {
     public const string KeyHeader = "X-Nms-Cluster-Key";
@@ -33,6 +37,7 @@ public sealed class MonitoringService(
     private HistoryBuffer _buffer = null!;
     private long _polls;
     private ActiveConfig? _reconciled;
+    private readonly ConcurrentQueue<(DeviceMessage Message, DateTimeOffset Received, DateTimeOffset Next)> _forOthers = [];
 
     public bool DatabaseOnline { get; private set; }
     public bool Ready { get; private set; }
@@ -69,7 +74,8 @@ public sealed class MonitoringService(
         DatabaseOnline = true;
 
         await Task.WhenAll(ClusterLoop(ct), Listen(ct), Maintain(ct), Every(1, RefreshAlarms, ct), Every(1, () => CheckPatterns(ct), ct), notifier.RunAsync(ct),
-            Every(2, () => config.CheckFilesAsync(ct), ct), Every(2, () => discovery.RunDueAsync(ct), ct), traps.RunAsync(m => HandleTrap(m, forward: true), ct));
+            Every(2, () => config.CheckFilesAsync(ct), ct), Every(2, () => discovery.RunDueAsync(ct), ct), traps.RunAsync(m => Receive(new(m, null)), ct),
+            deviceLogs.RunAsync(m => Receive(new(null, m)), ct), Every(0.25, () => PassOn(ct), ct));
 
         try { await _cluster.LeaveAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None); }
         catch (Exception ex) { _log.LogWarning(ex, "Could not hand devices over; the other servers take them when the lease ends."); }
@@ -155,17 +161,38 @@ public sealed class MonitoringService(
             catch (NpgsqlException ex) { _log.LogWarning("Open alarms could not be read, so some may be raised again: {Reason}", ex.Message); }
             try { await SeedCounts(gained, ct); }
             catch (NpgsqlException ex) { _log.LogWarning("Alerts that count occurrences start again from zero: {Reason}", ex.Message); }
-            foreach (var id in gained) _mine[id] = 0;
+            foreach (var id in gained)
+            {
+                if (live.Find(id) is { } last) GoOnFrom(last, current);
+                _mine[id] = 0;
+            }
             _log.LogInformation("Now responsible for {Count} more devices, {Total} in total.", gained.Count, _mine.Count);
         }
 
         foreach (var device in wanted.Values.Where(d => !_workers.ContainsKey(d.Id)))
         {
-            var worker = new DeviceWorker(device, current, http.CreateClient("device"), _pollGate, OnPoll, _log);
+            var worker = new DeviceWorker(device, current, http.CreateClient("device"), _pollGate, OnPoll, _log, live.Find(device.Id));
             var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _workers[device.Id] = new(worker, DeviceWorker.Fingerprint(device, current), stop, Task.Run(() => worker.RunAsync(stop.Token), ct));
         }
         _reconciled = current;
+    }
+
+    /// <summary>
+    /// Starts from what the previous server last read, so a port or device that fails during the takeover is still
+    /// noticed as a change.
+    /// </summary>
+    private void GoOnFrom(DeviceStatus last, ActiveConfig current)
+    {
+        if (last.Connected is not { } up || last.Type is null || current.Types.GetValueOrDefault(last.Type) is not { } type) return;
+        _connections[last.Id] = up;
+        var states = _states.GetOrAdd(last.Id, _ => []);
+        foreach (var metric in type.Metrics.Where(m => m.Kind == MetricKind.State))
+            foreach (var v in last.Values.Where(v => v.Metric == metric.Id))
+            {
+                states[$"{v.Metric}|{v.Instance}"] = v.Value;
+                if (metric.Table && metric.States.GetValueOrDefault((int)v.Value)?.Health == Health.Ok) _engine.PortWorked(last.Id, v.Instance);
+            }
     }
 
     private async Task SeedCounts(IReadOnlyCollection<string> devices, CancellationToken ct)
@@ -335,31 +362,83 @@ public sealed class MonitoringService(
         return Task.CompletedTask;
     }
 
-    /// <summary>Handles a trap here if this server polls the device, and otherwise passes it to the others.</summary>
-    public async Task HandleTrap(TrapMessage trap, bool forward)
+    private void Receive(DeviceMessage m)
     {
-        if (_mine.ContainsKey(trap.Device) && config.Current.Devices.TryGetValue(trap.Device, out var device))
+        if (!Take(m) && _forOthers.Count < MaxWaiting) _forOthers.Enqueue((m, DateTimeOffset.UtcNow, default));
+    }
+
+    private const int MaxWaiting = 20_000;
+
+    /// <summary>
+    /// Passes messages about other servers' devices on. While devices move from one server to another, for example
+    /// after a crash, nobody polls them for some seconds, so a message is kept until a server has taken it.
+    /// </summary>
+    private async Task PassOn(CancellationToken ct)
+    {
+        var keep = TimeSpan.FromSeconds(config.Current.System.Cluster.LeaseSeconds * 3);
+        for (var left = _forOthers.Count; left > 0;)
         {
             var now = DateTimeOffset.UtcNow;
-            if (!events.IsNew(device.Id, trap.Stamp, trap.Oid, trap.Variables, now)) return;
-            events.AddTrap(config.Current.Config, device.Id, trap.Oid, trap.Variables, now);
-            if (config.Current.Config.PatternRules.Any(r => r.Enabled && r.Steps.Any(s => s.Device == device.Id && s.Oid == trap.Oid)))
-                live.NoteTrap(new(Guid.CreateVersion7(), device.Id, trap.Oid, now), own: true);
-            _engine.Trap(device, live.Find(device.Id)?.Type, trap.Oid, trap.Variables, now);
-            if (config.Current.Config.TrapRules.Any(r => r is { Enabled: true, Poll: true } && r.Oid == trap.Oid) && _workers.TryGetValue(device.Id, out var running))
-                running.Worker.PollNow();
-            if (trap.Oid == TrapReceiver.LinkUp) discovery.PortUp(device.Id);
-        }
-        else if (forward)
+            var batch = new List<(DeviceMessage Message, DateTimeOffset Received)>();
+            for (; left > 0 && batch.Count < 100 && _forOthers.TryDequeue(out var item); left--)
+            {
+                if (item.Next > now) _forOthers.Enqueue(item);
+                else if (!Take(item.Message with { Age = (now - item.Received).TotalSeconds })) batch.Add((item.Message, item.Received));
+            }
+            if (batch.Count == 0) continue;
+
+            var taken = new bool[batch.Count];
             await Task.WhenAll(_cluster.LiveNodes.Where(n => n.Id != options.NodeId).Select(async n =>
             {
                 try
                 {
                     using var client = PeerClient(n, TimeSpan.FromSeconds(3));
-                    await client.PostAsJsonAsync("internal/trap", trap, NmsJson.Options);
+                    using var response = await client.PostAsJsonAsync("internal/messages", batch.Select(b => b.Message with { Age = (now - b.Received).TotalSeconds }), NmsJson.Options, ct);
+                    var answers = await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<List<bool>>(ct);
+                    for (var i = 0; i < taken.Length; i++) if (answers![i]) taken[i] = true;
                 }
-                catch (Exception ex) { _log.LogDebug(ex, "Could not pass a trap to {Node}.", n.Id); }
+                catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogDebug(ex, "Could not pass messages to {Node}.", n.Id); }
             }));
+            for (var i = 0; i < taken.Length; i++)
+                if (!taken[i] && now - batch[i].Received < keep) _forOthers.Enqueue((batch[i].Message, batch[i].Received, now.AddSeconds(1)));
+        }
+    }
+
+    /// <summary>Handles a message if this server polls the device. Returns false if it does not.</summary>
+    public bool Take(DeviceMessage m)
+    {
+        var id = m.Trap?.Device ?? m.Log!.Device;
+        if (!_mine.ContainsKey(id) || !config.Current.Devices.TryGetValue(id, out var device)) return false;
+        var now = DateTimeOffset.UtcNow;
+        if (m.Trap is { } trap && events.IsNew(id, trap.Stamp, trap.Oid, trap.Variables, now)) HandleTrap(device, trap, now.AddSeconds(-m.Age));
+        if (m.Log is { } line && events.IsNewLog(id, line.Raw, line.Via, now)) HandleLog(device, line, now.AddSeconds(-m.Age));
+        return true;
+    }
+
+    private void HandleTrap(DeviceDef device, TrapMessage trap, DateTimeOffset at)
+    {
+        var current = config.Current.Config;
+        events.AddTrap(current, device.Id, trap.Oid, trap.Variables, at);
+        if (current.PatternRules.Any(r => r.Enabled && r.Steps.Any(s => s.Device == device.Id && s.Oid == trap.Oid)))
+            live.NoteTrap(new(Guid.CreateVersion7(), device.Id, trap.Oid, at), own: true);
+        _engine.Trap(device, live.Find(device.Id)?.Type, trap.Oid, trap.Variables, at);
+        PollIf(device, r => r.LogText is null && r.Oid == trap.Oid);
+        if (trap.Oid == TrapReceiver.LinkUp) discovery.PortUp(device.Id);
+    }
+
+    private void HandleLog(DeviceDef device, LogMessage m, DateTimeOffset at)
+    {
+        events.AddLog(device.Id, m.Level, m.Facility, m.Program, m.Text, config.Current.System.Logs.MaxPerMinute, at);
+        foreach (var text in config.Current.Config.PatternRules.Where(r => r.Enabled).SelectMany(r => r.Steps)
+                     .Where(s => s.Device == device.Id && s.LogText is not null && LogText.Contains(m.Text, s.LogText)).Select(s => s.LogText!).Distinct())
+            live.NoteTrap(new(Guid.CreateVersion7(), device.Id, LogText.Key(text), at), own: true);
+        _engine.Log(device, live.Find(device.Id)?.Type, m.Text, at);
+        PollIf(device, r => r.LogText is not null && LogText.Contains(m.Text, r.LogText));
+    }
+
+    private void PollIf(DeviceDef device, Func<TrapRuleDef, bool> isMeant)
+    {
+        if (config.Current.Config.TrapRules.Any(r => r is { Enabled: true, Poll: true } && isMeant(r)) && _workers.TryGetValue(device.Id, out var running)) running.Worker.PollNow();
     }
 
     private HttpClient PeerClient(NodeInfo node, TimeSpan timeout)
@@ -478,7 +557,7 @@ public sealed class MonitoringService(
                     var storage = config.Current.System.Storage;
                     foreach (var name in await history.DropExpiredAsync(storage.RawRetentionDays, storage.SummaryRetentionDays, ct))
                         _log.LogInformation("Deleted expired history {Name}.", name);
-                    await eventStore.DropExpiredAsync(storage.EventRetentionDays, ct);
+                    await eventStore.DropExpiredAsync(storage.EventRetentionDays, storage.LogRetentionDays, ct);
                     await using var clean = db.CreateCommand("""
                         delete from alarms where not is_open and raised_at < now() - $1;
                         """);

@@ -18,7 +18,6 @@ You need:
 - **PostgreSQL**, tested with version 18. All servers share it, so make it highly available and back it up.
 - **A certificate for each server**, trusted by the other servers and by the PCs with the app.
 - **Read-only SNMP access** to your devices, preferably SNMPv3.
-- **A PC with the .NET 10 SDK** to build the programs. The servers and operator PCs do not need .NET.
 
 Correct time on all servers matters, so use NTP.
 
@@ -29,16 +28,27 @@ Correct time on all servers matters, so use NTP.
 | Operator PCs and the other servers | Servers | TCP, the port in `NMS_URL`, such as 443 |
 | Servers | PostgreSQL | TCP 5432 |
 | Servers | Devices | UDP 161 for SNMP, ping, and TCP for OpenMetrics if you use it |
-| Devices | Servers | UDP 162 for traps |
+| Devices | Servers | UDP 162 for traps, UDP 514 for log messages |
+| Servers | Your company sign-in, if you use one | TCP 443 |
 
-## 1. Build
+## 1. Get the programs
+
+Download the file for Windows or Linux from [Releases](https://github.com/feg2000/NMS-Network-Monitor-System/releases). It has the folders `server`, `desktop` and
+`config`. Nothing else has to be installed, not even .NET.
+
+<details>
+<summary>Or build them yourself</summary>
+
+With the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
 
 ```powershell
 dotnet publish src\NetworkMonitor.Server  -c Release -r win-x64 --self-contained -o publish\server
 dotnet publish src\NetworkMonitor.Desktop -c Release -r win-x64 --self-contained -o publish\desktop
 ```
 
-Use `-r linux-x64` for Linux. The configuration is not part of the result; you copy it in step 4.
+Use `-r linux-x64` for Linux. Below, `publish\server` and `publish\desktop` are then the folders `server` and `desktop`.
+
+</details>
 
 ## 2. Create the database
 
@@ -102,7 +112,7 @@ Each server gets its settings from environment variables:
 | `NMS_CONFIG` | Full path of the configuration folder, or several separated by semicolons |
 | `NMS_ADMIN_PASSWORD` | Creates the first account, `admin`. At least 12 characters. Remove it afterwards. |
 | `NMS_METRICS_TOKEN` | Optional. Lets Prometheus read `/metrics` from another computer. |
-| `NMS_TRAP_PORT` | Optional. Overrides the trap port. |
+| `NMS_TRAP_PORT`, `NMS_LOG_PORT` | Optional. Override the ports for traps and log messages. |
 | `Kestrel__Certificates__Default__Path` | The `.pfx` file |
 | `Kestrel__Certificates__Default__Password` | Its password |
 
@@ -110,7 +120,7 @@ Each server gets its settings from environment variables:
 
 ### Windows
 
-Copy `publish\server` to `C:\NetworkMonitor\server`. Then, as administrator:
+Copy the folder `server` to `C:\NetworkMonitor\server`. Then, as administrator:
 
 ```powershell
 sc.exe create NetworkMonitor binPath= "C:\NetworkMonitor\server\NetworkMonitor.Server.exe" start= delayed-auto obj= "NT SERVICE\NetworkMonitor"
@@ -129,7 +139,7 @@ Set-ItemProperty $key -Name Environment -Type MultiString -Value @(
 )
 
 New-NetFirewallRule -DisplayName 'Network Monitor' -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow
-New-NetFirewallRule -DisplayName 'Network Monitor traps' -Direction Inbound -Protocol UDP -LocalPort 162 -Action Allow
+New-NetFirewallRule -DisplayName 'Network Monitor traps and logs' -Direction Inbound -Protocol UDP -LocalPort 162, 514 -Action Allow
 New-EventLog -LogName Application -Source NetworkMonitor.Server
 Start-Service NetworkMonitor
 ```
@@ -141,7 +151,7 @@ Start-Service NetworkMonitor
 
 ### Linux
 
-Copy `publish/server` to `/opt/network-monitor`. The server needs the ICU libraries (`libicu` on most systems).
+Copy the folder `server` to `/opt/network-monitor`. The server needs the ICU libraries (`libicu` on most systems).
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin nms
@@ -179,7 +189,7 @@ EnvironmentFile=/etc/network-monitor/server.env
 ExecStart=/opt/network-monitor/NetworkMonitor.Server
 Restart=always
 RestartSec=5
-# Ports below 1024 (443 and 162), and ping
+# Ports below 1024 (443, 162 and 514), and ping
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
 NoNewPrivileges=true
@@ -205,7 +215,7 @@ second server in the same way, with its own `NMS_NODE_ID`, `NMS_URL` and certifi
 
 ## 6. Install the app
 
-Copy `publish\desktop` to each operator PC, and list all servers in `desktop.json` next to the program:
+Copy the folder `desktop` to each operator PC, and list all servers in `desktop.json` next to the program:
 
 ```json
 {
@@ -216,38 +226,63 @@ Copy `publish\desktop` to each operator PC, and list all servers in `desktop.jso
 }
 ```
 
-Start `NetworkMonitor.Desktop.exe`. The app uses one server and changes to the next when that one fails. For a wall
+Start `NetworkMonitor.Desktop.exe`, or on Linux `NetworkMonitor.Desktop` after `chmod +x NetworkMonitor.Desktop`. The app uses one server and changes to the next when that one fails. For a wall
 screen, set `fullScreen` to `true` and `startView` to the id of a page in `views.yaml`.
 
 ## 7. Add accounts
 
-Give everyone their own account. There is no screen for this yet, so use PowerShell:
-
-```powershell
-$server = 'https://nms1.example.com'
-$login = Invoke-RestMethod "$server/api/login" -Method Post -ContentType 'application/json' -Body (@{
-    name = 'admin'; password = Read-Host 'Your admin password' } | ConvertTo-Json)
-$headers = @{ Authorization = "Bearer $($login.token)" }
-
-Invoke-RestMethod "$server/api/users/maria" -Method Put -Headers $headers -ContentType 'application/json' -Body (@{
-    password = Read-Host 'New password for maria'; role = 'Operator'; disabled = $false } | ConvertTo-Json)
-
-Invoke-RestMethod "$server/api/users" -Headers $headers    # lists all accounts
-```
+Give everyone their own account: sign in as `admin` and open **Accounts**. People change their own password by clicking
+their name at the top right.
 
 | Role | May also |
 |---|---|
-| `Viewer` | see everything |
-| `Operator` | acknowledge alarms |
-| `Engineer` | change devices and alerts, and start discovery |
-| `Admin` | manage accounts |
+| Viewer | see everything |
+| Operator | acknowledge alarms |
+| Engineer | change devices and alerts, and start discovery |
+| Admin | manage accounts |
 
-To block someone, send the same request with `disabled = $true` and without `password`. Five wrong passwords lock an
-account for five minutes.
+Five wrong passwords lock an account for five minutes. Changes to accounts and sign-ins are written to the `audit` table.
+
+### With your company's accounts
+
+People can also sign in with Microsoft Entra ID, Keycloak, Okta or another OpenID Connect provider. Register the app
+there:
+
+- Type: **native or desktop app**, public client with PKCE
+- Redirect address: `http://localhost`. If your provider needs a fixed port, use for example `http://localhost:8400` and
+  set the same as `redirectUri`.
+- Roles or groups in the ID token, as a list of texts
+
+Then add this to `system.yaml` on all servers:
+
+```yaml
+system:
+  companySignIn:
+    name: Example Inc.                 # the button says "Sign in with Example Inc."
+    authority: https://login.microsoftonline.com/<tenant id>/v2.0
+    clientId: <application id>
+    # clientSecret: ${env:NMS_OIDC_SECRET}   # only if your provider requires one
+    roleClaim: roles                   # or groups
+    roles:
+      viewer: [nms-viewers]
+      operator: [nms-operators]
+      engineer: [nms-engineers]
+      admin: [nms-admins]
+```
+
+With Entra ID, create these as **App roles** and assign people or groups to them. With Keycloak, `authority` looks like
+`https://login.example.com/realms/example`, and a mapper has to add the roles or groups to the ID token.
+
+- The highest matching role counts, and it is read at each sign-in. People without a match have no access.
+- A sign-in lasts up to 12 hours. To end someone's access at once, block the account under **Accounts** as well.
+- Keep one administrator with a password, for the day when the company sign-in does not work.
+
+This has been tested with a simulated provider, not yet with the products named here.
 
 ## 8. Add your devices
 
-1. On your devices, create a read-only SNMP user. Send traps to **every** server; duplicates are ignored.
+1. On your devices, create a read-only SNMP user. Send traps and log messages (syslog, UDP) to **every** server;
+   duplicates are ignored.
 2. In the app, choose **Devices > Add device** and enter your main switch.
 3. Open it and choose **Discover**. Start with one switch and check the result before doing the whole network.
 4. Unplug something harmless and check that the alarm arrives where it should.
@@ -278,4 +313,6 @@ Prometheus. Readings are in `nms_reading`, with the labels `device`, `metric`, `
 | The app reports a certificate or SSL error | The PC does not trust the certificate, or its name differs from the address in `desktop.json`. |
 | "The servers have different configuration files" | Copy the same configuration folder to all servers. |
 | A device is not responding | Check its SNMP user, its access list and UDP port 161 from **every** server. |
-| No traps arrive | Check UDP port 162, and that the trap comes from the address the device has in the app. |
+| No traps or log messages arrive | Check UDP ports 162 and 514, and that they come from the address the device has in the app. **Events** shows ignored ones once an hour. If another syslog program runs on the server, it may use port 514. |
+| The company button is missing | The server cannot reach the provider, or `companySignIn` has a mistake. The log says which. |
+| "The company sign-in did not work" | The server's log has the reason, such as a wrong client id or redirect address. |

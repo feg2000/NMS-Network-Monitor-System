@@ -16,11 +16,18 @@ system:
     enabled: true
     address: 0.0.0.0       # all network connections of the server
     port: 162
+  logs:                    # the devices' own messages (syslog, UDP); tell each device to send them here
+    enabled: true
+    address: 0.0.0.0
+    port: 514
+    level: notice          # less important ones are ignored: emergency, alert, critical, error, warning, notice, info, debug
+    maxPerMinute: 100      # different messages kept from one device; more are only counted
   storage:
     rawRetentionDays: 14
     summaryRetentionDays: 730    # 5-minute minimum, average and maximum
     alarmRetentionDays: 730
     eventRetentionDays: 90       # traps, state changes, lost connections
+    logRetentionDays: 30
   alarms:
     keepClearedUntilAcknowledged: true
     notifyDelaySeconds: 20       # time to recognise the cause and combine alarms before anything is sent
@@ -40,6 +47,13 @@ system:
       at: "02:00"
       # day: sunday                    # for weekly
       # timeZone: America/New_York     # empty uses the server's own
+
+  # Sign-in with the company's accounts (OpenID Connect), beside those with a password. See docs/installation.md.
+  # companySignIn:
+  #   name: Example Inc.
+  #   authority: https://login.microsoftonline.com/<tenant id>/v2.0
+  #   clientId: <application id>
+  #   roles: { viewer: [nms-viewers], operator: [nms-operators], engineer: [nms-engineers], admin: [nms-admins] }
 
 severities:
   - { id: critical, name: Critical, rank: 4, color: "#D32F2F" }

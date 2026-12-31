@@ -1,0 +1,30 @@
+name: I tried it with a real device
+description: Tell us how it went, good or bad. This is the most useful feedback right now.
+labels: [device]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device and software version
+      placeholder: Cisco Catalyst 9200L, IOS XE 17.9.4
+    validations: { required: true }
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked?
+      options:
+        - label: It was recognised as the right type
+        - label: Its readings and ports are right
+        - label: Discover found the devices connected to it
+        - label: Traps or log messages arrived
+        - label: Unplugging something raised the right alarm
+  - type: textarea
+    id: wrong
+    attributes:
+      label: What was wrong or missing?
+      description: Please remove passwords, SNMP communities, public addresses and names of people or places.
+  - type: textarea
+    id: identity
+    attributes:
+      label: How the device describes itself
+      description: The grey line under its name in the app, or the output of `snmpwalk ... 1.3.6.1.2.1.1`

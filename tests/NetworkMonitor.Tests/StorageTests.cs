@@ -31,7 +31,7 @@ public class StorageTests(PostgresFixture postgres)
     {
         await using var db = await postgres.CreateDatabase();
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Migrations.ApplyAsync(db, Ct)));
-        Assert.Equal(3, await Scalar<long>(db, "select count(*) from schema_versions"));
+        Assert.Equal(4, await Scalar<long>(db, "select count(*) from schema_versions"));
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public class StorageTests(PostgresFixture postgres)
         await using var db = await postgres.CreateDatabase();
         await using (var old = db.CreateCommand("update schema_versions set name = 'OldName.Server.Storage.Migrations.' || name")) await old.ExecuteNonQueryAsync(Ct);
         await Migrations.ApplyAsync(db, Ct);
-        Assert.Equal(3, await Scalar<long>(db, "select count(*) from schema_versions"));
+        Assert.Equal(4, await Scalar<long>(db, "select count(*) from schema_versions"));
     }
 
     [Fact]

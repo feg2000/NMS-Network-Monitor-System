@@ -43,6 +43,7 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
         var scenario = Scenario.Load(Path.Combine(AppContext.BaseDirectory, "network.yaml"));
         scenario.SnmpPort = SnmpPort;
         scenario.TrapTargets = ["127.0.0.1:25162"];
+        scenario.LogTargets = ["127.0.0.1:25514", "127.0.0.1:25515"];
         foreach (var (id, address, port) in new[] { ("laptop-01", "127.0.5.3", "7"), ("reader-01", "127.0.5.4", "8") })
         {
             scenario.Devices.Add(new() { Id = id, Address = address, Lldp = false, Unplugged = true, AddressKnown = id != "reader-01" });
@@ -70,7 +71,7 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
             Environment =
             {
                 ["NMS_NODE_ID"] = $"node-{i}", ["NMS_URL"] = Urls[i], ["NMS_DATABASE"] = _database, ["NMS_CONFIG"] = _config,
-                ["NMS_CLUSTER_KEY"] = new string('k', 32), ["NMS_ADMIN_PASSWORD"] = Password, ["NMS_TRAP_PORT"] = $"{25162 + i}",
+                ["NMS_CLUSTER_KEY"] = new string('k', 32), ["NMS_ADMIN_PASSWORD"] = Password, ["NMS_TRAP_PORT"] = $"{25162 + i}", ["NMS_LOG_PORT"] = $"{25514 + i}",
             },
         };
         var process = _servers[i] = Process.Start(info)!;
@@ -130,6 +131,14 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
     private static async Task<Alarm?> FindAlarm(HttpClient client, string rule, string device) =>
         (await Now(client)).Alarms!.FirstOrDefault(a => a.Rule == rule && a.Device == device);
 
+    private static async Task<List<EventItem>> EventsOf(HttpClient client, string device)
+    {
+        var query = new EventQuery { Device = device, From = DateTimeOffset.UtcNow.AddHours(-1), To = DateTimeOffset.UtcNow.AddMinutes(1) };
+        var response = await client.PostAsJsonAsync("api/events", query, NmsJson.Options, Ct);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<EventPage>(NmsJson.Options, Ct))!.Items;
+    }
+
     [Fact]
     public async Task TwoServersShareTheWorkAndSurviveACrash()
     {
@@ -153,14 +162,26 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
 
         // Kill one server without warning. The other takes over all devices and keeps the same alarm.
         _servers[0]!.Kill();
+
+        // Until the other server takes over, nobody polls the devices of the failed one. Their messages must not get lost.
+        foreach (var device in new[] { "sw-01", "sw-02", "sw-03", "sw-04" }) await _network.SendLog(device, 3, $"%SYS-3-CRASH: Sent by {device} during the takeover");
+        foreach (var device in new[] { "sw-01", "sw-02", "sw-03", "sw-04" }) await _network.SetPort(device, 2, up: false);
         var clock = Stopwatch.StartNew();
         await Eventually(async () =>
         {
             var metrics = await _clients[1].GetStringAsync("metrics", Ct);
+            Assert.All((await Now(_clients[1])).Devices.Where(d => d.Type != "vehicle"), d => Assert.True(d is { Type: not null, Connected: not null }, $"{d.Id} became unknown"));
             return metrics.Contains("nms_owned_devices{node=\"node-1\"} 14");
         }, "takeover of all 14 devices");
         TestContext.Current.TestOutputHelper?.WriteLine($"Takeover took {clock.Elapsed.TotalSeconds:N1} s");
-        Assert.Equal(alarm.Id, (await FindAlarm(_clients[1], "port-down", "sw-02"))?.Id);
+        foreach (var device in new[] { "sw-01", "sw-02", "sw-03", "sw-04" })
+            await Eventually(async () => (await EventsOf(_clients[1], device)).Count(e => e.Text.EndsWith("during the takeover")) == 1, $"message of {device}", 10);
+        foreach (var device in new[] { "sw-01", "sw-02", "sw-03", "sw-04" })
+        {
+            await Eventually(async () => (await Now(_clients[1])).Alarms!.Any(a => a is { Rule: "port-down", Instance: "ge2" } && a.Device == device), $"port alarm of {device}", 10);
+            await Eventually(async () => (await EventsOf(_clients[1], device)).Count(e => e.Text == "Port status ge2: Up \u2192 Down") == 1, $"port change of {device}", 10);
+        }
+        Assert.Contains((await Now(_clients[1])).Alarms!, a => a.Id == alarm.Id && a.AcknowledgedBy == "admin");
 
         // New faults are still noticed, and the restarted server takes its share back.
         _network.SetOffline("radio-01", true);
@@ -179,13 +200,7 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
     {
         var (a, b) = (_clients[0], _clients[1]);
         await Eventually(async () => await Connected(a) == 10, "all devices connected");
-        async Task<List<EventItem>> Events(string device)
-        {
-            var query = new EventQuery { Device = device, From = DateTimeOffset.UtcNow.AddHours(-1), To = DateTimeOffset.UtcNow.AddMinutes(1) };
-            var response = await b.PostAsJsonAsync("api/events", query, NmsJson.Options, Ct);
-            response.EnsureSuccessStatusCode();
-            return (await response.Content.ReadFromJsonAsync<EventPage>(NmsJson.Options, Ct))!.Items;
-        }
+        Task<List<EventItem>> Events(string device) => EventsOf(b, device);
 
         // A trap without a rule is not lost, and it becomes an alert that works from then on.
         const string oid = "1.3.6.1.4.1.32473.10.1.0.7";
@@ -200,6 +215,12 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
             await _network.SendTrap("sw-01", oid, "Power supply 2 failed");
             return (await FindAlarm(b, "power", "sw-01"))?.Message == "Station 1 switch: Power supply 2 failed";
         }, "alarm from the new rule");
+
+        // Both servers receive a log message, but it is one event, on whichever server polls the device.
+        foreach (var device in new[] { "sw-01", "sw-02", "sw-03", "sw-04" }) await _network.SendLog(device, 4, $"%SEC-4-LOGIN: Wrong password on {device}");
+        await Task.Delay(2500, Ct);
+        foreach (var device in new[] { "sw-01", "sw-02", "sw-03", "sw-04" })
+            Assert.Equal((1, 4.0, "SEC-4-LOGIN"), Assert.Single((await Events(device)).Where(e => e.Kind == EventKind.Log).Select(e => (e.Count, e.Value!.Value, e.Source))));
 
         // Port changes are listed, and an alert can be tested on them before it is saved.
         for (var i = 0; i < 2; i++)

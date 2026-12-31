@@ -43,6 +43,7 @@ public sealed class SimulatedNetwork : IAsyncDisposable
 
     private async Task SendPortTrap(string device, int port, bool up)
     {
+        await SendLog(device, up ? 5 : 3, $"%LINK-3-UPDOWN: Interface ge{port}, changed state to {(up ? "up" : "down")}");
         foreach (var target in _scenario.TrapTargets)
             await _agents[device].SendTrap(IPEndPoint.Parse(target), up ? "1.3.6.1.6.3.1.1.5.4" : "1.3.6.1.6.3.1.1.5.3", port);
     }
@@ -50,6 +51,13 @@ public sealed class SimulatedNetwork : IAsyncDisposable
     public async Task SendTrap(string device, string oid, string text)
     {
         foreach (var target in _scenario.TrapTargets) await _agents[device].SendTrap(IPEndPoint.Parse(target), oid, text);
+    }
+
+    /// <summary>Sends a log message in the style of a switch.</summary>
+    public async Task SendLog(string device, int level, string text)
+    {
+        var line = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"<{23 * 8 + level}>{DateTime.Now:MMM d HH:mm:ss.fff}: {text}");
+        foreach (var target in _scenario.LogTargets) await _agents[device].Send(IPEndPoint.Parse(target), System.Text.Encoding.UTF8.GetBytes(line));
     }
 
     /// <summary>Connects a device: the switch port comes up and its tables list the new device.</summary>
@@ -105,6 +113,11 @@ public sealed class SimulatedNetwork : IAsyncDisposable
                 if (fault.Trap is not null)
                 {
                     if (on ? active.Add(fault) : active.Remove(fault) && false) await SendTrap(fault.Device, fault.Trap, fault.Text);
+                    continue;
+                }
+                if (fault.Log is not null)
+                {
+                    if (on ? active.Add(fault) : active.Remove(fault) && false) await SendLog(fault.Device, (int)fault.Value, fault.Log);
                     continue;
                 }
                 if (on ? !active.Add(fault) : !active.Remove(fault)) continue;
@@ -386,6 +399,8 @@ internal sealed class Agent : IDisposable
             new ObjectIdentifier(oid), (uint)(_clock() * 100), variables);
         await _socket.SendToAsync(trap.ToBytes(), SocketFlags.None, target);
     }
+
+    public async Task Send(IPEndPoint target, byte[] data) => await _socket.SendToAsync(data, SocketFlags.None, target);
 
     public void Dispose() => _socket.Dispose();
 }

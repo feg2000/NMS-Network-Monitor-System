@@ -71,7 +71,10 @@ public static partial class ConfigValidator
         if (system.Polling.MaxConcurrent < 1 || system.Polling.FailuresBeforeDown < 1 || system.Polling.Retries < 0)
             Error("system.polling", "maxConcurrent and failuresBeforeDown must be at least 1, and retries at least 0.");
         if (!ValidPort(system.Traps.Port)) Error("system.traps", $"Invalid port {system.Traps.Port}.");
-        if (system.Storage.RawRetentionDays < 1 || system.Storage.SummaryRetentionDays < 1 || system.Storage.AlarmRetentionDays < 1 || system.Storage.EventRetentionDays < 1)
+        if (!ValidPort(system.Logs.Port)) Error("system.logs", $"Invalid port {system.Logs.Port}.");
+        if (!LogText.Levels.Contains(system.Logs.Level)) Error("system.logs", $"Unknown level '{system.Logs.Level}'. Use {string.Join(", ", LogText.Levels)}.");
+        if (system.Logs.MaxPerMinute < 1) Error("system.logs", "maxPerMinute must be at least 1.");
+        if (system.Storage.RawRetentionDays < 1 || system.Storage.SummaryRetentionDays < 1 || system.Storage.AlarmRetentionDays < 1 || system.Storage.EventRetentionDays < 1 || system.Storage.LogRetentionDays < 1)
             Error("system.storage", "Retention must be at least 1 day.");
         if (system.Storage.BufferedReadings < 1000) Error("system.storage", "bufferedReadings must be at least 1000.");
 
@@ -84,6 +87,21 @@ public static partial class ConfigValidator
         foreach (var id in discovery.Credentials) Reference("system.discovery", "credential", id, credentials);
         if (discovery.MaxDepth < 0 || discovery.MaxDevices < 1 || discovery.MaxConcurrent < 1 || discovery.TimeoutSeconds <= 0)
             Error("system.discovery", "maxDepth cannot be negative, and the other limits must be above 0.");
+
+        if (system.CompanySignIn is { } signIn)
+        {
+            const string source = "system.companySignIn";
+            if (!Uri.TryCreate(signIn.Authority, UriKind.Absolute, out var authority) || authority.Scheme != "https" && !(authority.Scheme == "http" && authority.IsLoopback))
+                Error(source, "authority must be an https address.");
+            if (string.IsNullOrWhiteSpace(signIn.ClientId)) Error(source, "clientId is required.");
+            if (!signIn.Scopes.Split(' ').Contains("openid")) Error(source, "scopes must include openid.");
+            if (!Uri.TryCreate(signIn.RedirectUri, UriKind.Absolute, out var redirect) || redirect.Scheme != "http" || !redirect.IsLoopback)
+                Error(source, "redirectUri must be an address on the operator's PC, such as http://localhost.");
+            if (signIn.Roles.Values.All(v => v.Count == 0)) Error(source, "roles is required. Without it, nobody could sign in.");
+            foreach (var role in signIn.Roles.Keys.Where(r => !Enum.GetNames<Role>().Contains(r, StringComparer.OrdinalIgnoreCase)))
+                Error(source, $"Unknown role '{role}'. Use viewer, operator, engineer or admin.");
+            if (IsPlainText(signIn.ClientSecret)) Warn(source, "clientSecret is stored in plain text; use ${env:NAME} or ${file:path}.");
+        }
 
         foreach (var s in c.Severities.Where(s => !HexColor().IsMatch(s.Color)))
             Error($"severities.{s.Id}", $"'{s.Color}' is not a #RRGGBB colour.");
@@ -174,7 +192,8 @@ public static partial class ConfigValidator
         foreach (var r in c.TrapRules)
         {
             var source = $"trapRules.{r.Id}";
-            if (!IsOid(r.Oid)) Error(source, $"'{r.Oid}' is not a valid OID.");
+            if (r.LogText is null ? !IsOid(r.Oid) : r.Oid.Length > 0) Error(source, r.LogText is null ? $"'{r.Oid}' is not a valid OID." : "Use either oid or logText, not both.");
+            if (r.LogText is not null && r.LogText.Trim().Length < 3) Error(source, "logText needs at least 3 characters, or it would fit almost anything.");
             if (r.InstanceOid is not null && !IsOid(r.InstanceOid))
                 Error(source, $"'{r.InstanceOid}' is not a valid OID.");
             Reference(source, "trap rule", r.Clears, trapRules);
@@ -195,7 +214,8 @@ public static partial class ConfigValidator
             foreach (var step in r.Steps)
             {
                 Reference(source, "device", step.Device, devices, required: true);
-                if (step.Oid is null == step.Metric is null) Error(source, "Each step needs either a metric or a trap oid.");
+                if (new[] { step.Oid, step.Metric, step.LogText }.Count(x => x is not null) != 1) Error(source, "Each step needs one of metric, oid or logText.");
+                if (step.LogText is not null && step.LogText.Trim().Length < 3) Error(source, "logText needs at least 3 characters, or it would fit almost anything.");
                 if (step.Oid is not null && !IsOid(step.Oid)) Error(source, $"'{step.Oid}' is not a valid OID.");
                 Reference(source, "metric", step.Metric, metrics);
             }

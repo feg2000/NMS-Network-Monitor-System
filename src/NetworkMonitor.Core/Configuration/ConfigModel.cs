@@ -38,9 +38,36 @@ public sealed class SystemConfig
     public ClusterConfig Cluster { get; set; } = new();
     public PollingConfig Polling { get; set; } = new();
     public TrapListenerConfig Traps { get; set; } = new();
+    public LogListenerConfig Logs { get; set; } = new();
     public StorageConfig Storage { get; set; } = new();
     public AlarmOptions Alarms { get; set; } = new();
     public DiscoveryConfig Discovery { get; set; } = new();
+    public CompanySignInConfig? CompanySignIn { get; set; }
+}
+
+/// <summary>Sign-in with the company's accounts through OpenID Connect. Accounts with a password keep working.</summary>
+public sealed class CompanySignInConfig
+{
+    /// <summary>Shown on the button.</summary>
+    public string Name { get; set; } = "company account";
+
+    /// <summary>Address of the provider, without /.well-known/openid-configuration.</summary>
+    public string Authority { get; set; } = "";
+    public string ClientId { get; set; } = "";
+
+    /// <summary>Only if the provider requires one. Accepts ${env:NAME} or ${file:path}.</summary>
+    public string? ClientSecret { get; set; }
+    public string Scopes { get; set; } = "openid profile email";
+    public string NameClaim { get; set; } = "preferred_username";
+
+    /// <summary>Claim with the person's roles or groups.</summary>
+    public string RoleClaim { get; set; } = "roles";
+
+    /// <summary>For each role here, the values of the claim that give it. People without any have no access.</summary>
+    public Dictionary<string, List<string>> Roles { get; set; } = [];
+
+    /// <summary>Where the browser returns to on the operator's PC. Without a port, any free one is used.</summary>
+    public string RedirectUri { get; set; } = "http://localhost";
 }
 
 public enum AddDiscovered { Automatic, Review }
@@ -134,6 +161,20 @@ public sealed class TrapListenerConfig
     public int Port { get; set; } = 162;
 }
 
+/// <summary>Receives the devices' own log messages (syslog over UDP).</summary>
+public sealed class LogListenerConfig
+{
+    public bool Enabled { get; set; }
+    public string Address { get; set; } = "0.0.0.0";
+    public int Port { get; set; } = 514;
+
+    /// <summary>Less important messages are ignored: emergency, alert, critical, error, warning, notice, info or debug.</summary>
+    public string Level { get; set; } = "notice";
+
+    /// <summary>Different messages kept from one device in a minute. More are only counted.</summary>
+    public int MaxPerMinute { get; set; } = 100;
+}
+
 public sealed class StorageConfig
 {
     /// <summary>Retention of individual readings.</summary>
@@ -145,6 +186,7 @@ public sealed class StorageConfig
 
     /// <summary>Retention of traps, state changes and lost connections.</summary>
     public double EventRetentionDays { get; set; } = 90;
+    public double LogRetentionDays { get; set; } = 30;
 
     /// <summary>Readings held in memory while the database is unreachable. The oldest are dropped first.</summary>
     public int BufferedReadings { get; set; } = 2_000_000;
@@ -434,6 +476,9 @@ public sealed class TrapRuleDef
     public bool Enabled { get; set; } = true;
     public MatchDef Match { get; set; } = new();
     public string Oid { get; set; } = "";
+
+    /// <summary>Instead of a trap, a log message that contains this text.</summary>
+    public string? LogText { get; set; }
     public string? Severity { get; set; }
     public List<string> Notify { get; set; } = [];
 
@@ -473,11 +518,14 @@ public sealed class PatternRuleDef
     public string Message { get; set; } = "{rule} ({steps})";
 }
 
-/// <summary>Either a trap, or a reading that becomes true. "reachable" with value 0 is a lost connection.</summary>
+/// <summary>A trap, a log message, or a reading that becomes true. "reachable" with value 0 is a lost connection.</summary>
 public sealed class PatternStepDef
 {
     public string Device { get; set; } = "";
     public string? Oid { get; set; }
+
+    /// <summary>A log message that contains this text.</summary>
+    public string? LogText { get; set; }
     public string? Metric { get; set; }
     public string? Instance { get; set; }
     public Comparison When { get; set; } = Comparison.Equal;

@@ -34,8 +34,8 @@ public static class ServerApp
         services.AddSingleton(options).AddSingleton(database.Build());
         services.AddSingleton<EventLog>().AddSingleton<EventStore>().AddSingleton<AlertTester>();
         services.AddSingleton<ConfigStore>().AddSingleton<AlarmStore>().AddSingleton<HistoryStore>();
-        services.AddSingleton<LiveState>().AddSingleton<AlarmSaver>().AddSingleton<Notifier>().AddSingleton<TrapReceiver>();
-        services.AddSingleton<DiscoveryRunner>().AddSingleton<Accounts>().AddSingleton<MonitoringService>();
+        services.AddSingleton<LiveState>().AddSingleton<AlarmSaver>().AddSingleton<Notifier>().AddSingleton<TrapReceiver>().AddSingleton<LogReceiver>();
+        services.AddSingleton<DiscoveryRunner>().AddSingleton<Accounts>().AddSingleton<CompanySignIn>().AddSingleton<MonitoringService>();
         services.AddHostedService(p => p.GetRequiredService<MonitoringService>());
         services.Configure<HostOptions>(h => h.ShutdownTimeout = TimeSpan.FromSeconds(30));
         services.ConfigureHttpJsonOptions(o => NmsJson.Configure(o.SerializerOptions));
@@ -44,11 +44,14 @@ public static class ServerApp
         services.AddHttpClient("device", c => c.MaxResponseContentBufferSize = 4 << 20)
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
         services.AddHttpClient("peer");
+        services.AddHttpClient("company", c => { c.Timeout = TimeSpan.FromSeconds(15); c.MaxResponseContentBufferSize = 4 << 20; });
         services.AddRateLimiter(o =>
         {
             o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
             // A test reads a lot of history, so only a few run at the same time.
             o.AddPolicy("test", _ => RateLimitPartition.GetConcurrencyLimiter("test", _ => new() { PermitLimit = 2, QueueLimit = 10 }));
+            o.AddPolicy("sign-in", http => RateLimitPartition.GetFixedWindowLimiter(
+                http.Connection.RemoteIpAddress?.ToString() ?? "", _ => new() { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) }));
             o.AddPolicy("login", http => RateLimitPartition.GetFixedWindowLimiter(
                 http.Connection.RemoteIpAddress?.ToString() ?? "", _ => new() { PermitLimit = 20, Window = TimeSpan.FromMinutes(1) }));
         });

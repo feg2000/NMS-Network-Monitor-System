@@ -11,7 +11,7 @@ public sealed record PollResult(DeviceDef Device, DeviceStatus Status, IReadOnly
 
 /// <summary>Polls one device until cancelled.</summary>
 public sealed class DeviceWorker(DeviceDef device, ActiveConfig config, HttpClient http, SemaphoreSlim gate,
-    Action<PollResult> publish, ILogger log)
+    Action<PollResult> publish, ILogger log, DeviceStatus? last = null)
 {
     private static readonly TimeSpan IdentifyEvery = TimeSpan.FromMinutes(5);
     private readonly CounterRates _rates = new();
@@ -21,6 +21,7 @@ public sealed class DeviceWorker(DeviceDef device, ActiveConfig config, HttpClie
     private DateTimeOffset _identifiedAt;
     private DateTimeOffset? _lastSeen;
     private IReadOnlyList<MetricReading> _readings = [];
+    private List<MetricValue> _lastValues = [];
     private SnmpSession? _snmp;
     private int _failures;
     private bool? _connected;
@@ -48,8 +49,12 @@ public sealed class DeviceWorker(DeviceDef device, ActiveConfig config, HttpClie
     {
         try
         {
-            Publish(null);
-            if (!device.Enabled || device.Type == ConfigValidator.UnmanagedType) return;
+            if (!device.Enabled || device.Type == ConfigValidator.UnmanagedType)
+            {
+                Publish(null);
+                return;
+            }
+            GoOn();
 
             // Spread the first polls, so thousands of devices are not all asked in the same instant.
             await Task.Delay(TimeSpan.FromSeconds(Interval * Random.Shared.NextDouble()), ct);
@@ -76,6 +81,20 @@ public sealed class DeviceWorker(DeviceDef device, ActiveConfig config, HttpClie
         catch (Exception ex) { log.LogError(ex, "Polling {Device} stopped unexpectedly.", device.Id); }
     }
 
+    /// <summary>
+    /// After a takeover or a new setting, the device keeps its last known status until the first poll. Otherwise all
+    /// screens would show it as unknown for a moment.
+    /// </summary>
+    private void GoOn()
+    {
+        if (last is { Connected: not null } && last.Address == device.Address)
+        {
+            (_connected, _lastSeen, _identity, _lastValues) = (last.Connected, last.LastSeen, last.Identity, last.Values);
+            _detected = last.DetectedType is null ? null : config.Types.GetValueOrDefault(last.DetectedType);
+        }
+        Publish(_connected is null ? null : last!.LastError, polled: false);
+    }
+
     private DeviceTypeDef? Type => device.Type == ConfigValidator.AutoType ? _detected : config.Types.GetValueOrDefault(device.Type);
     private double Interval => device.IntervalSeconds ?? Type?.IntervalSeconds ?? config.System.Polling.IntervalSeconds;
 
@@ -91,6 +110,7 @@ public sealed class DeviceWorker(DeviceDef device, ActiveConfig config, HttpClie
             };
             _failures = 0;
             _connected = true;
+            _lastValues = [.. _readings.SelectMany(r => r.Values)];
             _lastSeen = DateTimeOffset.UtcNow;
             Publish(null);
         }
@@ -109,14 +129,14 @@ public sealed class DeviceWorker(DeviceDef device, ActiveConfig config, HttpClie
         }
     }
 
-    private void Publish(string? error)
+    private void Publish(string? error, bool polled = true)
     {
         var detected = _detected;
         var type = Type;
-        List<MetricReading> readings = _connected is { } up
+        List<MetricReading> readings = polled && _connected is { } up
             ? [new(ConfigValidator.ReachableMetric, null, [new(ConfigValidator.ReachableMetric, "", up ? 1 : 0, DateTimeOffset.UtcNow)])]
             : [];
-        if (error is null) readings.AddRange(_readings);
+        if (error is null && polled) readings.AddRange(_readings);
 
         publish(new(device, new()
         {
@@ -137,7 +157,7 @@ public sealed class DeviceWorker(DeviceDef device, ActiveConfig config, HttpClie
             SettingsUrl = (device.SettingsUrl ?? (detected ?? type)?.SettingsUrl)?.Replace("{address}", device.Address),
             Tags = device.Tags,
             Attributes = device.Attributes,
-            Values = [.. _readings.SelectMany(r => r.Values)],
+            Values = _lastValues,
         }, readings));
     }
 

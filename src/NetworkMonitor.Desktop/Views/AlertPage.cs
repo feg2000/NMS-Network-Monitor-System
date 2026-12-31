@@ -26,6 +26,11 @@ public sealed class AlertPage : UserControl, ILive
 {
     private sealed record Choice(string? Metric, string? Instance, string? Oid, string Label)
     {
+        public static readonly Choice Log = new(null, null, null, "Log message that contains");
+        public bool IsLog => this == Log;
+
+        /// <summary>A trap or log message happens at one moment. A reading stays true for some time.</summary>
+        public bool Happens => Metric is null;
         public bool Same(Choice other) => (Metric, Instance, Oid) == (other.Metric, other.Instance, other.Oid);
         public override string ToString() => Label;
     }
@@ -35,7 +40,7 @@ public sealed class AlertPage : UserControl, ILive
         public override string ToString() => Name;
     }
 
-    private sealed record Condition(string Device, Choice? What = null, Comparison When = Comparison.Equal, double? Value = null, double? Clear = null, int? Times = null, double? Within = null);
+    private sealed record Condition(string Device, Choice? What = null, Comparison When = Comparison.Equal, double? Value = null, double? Clear = null, int? Times = null, double? Within = null, string? Text = null);
 
     private sealed class Line
     {
@@ -112,6 +117,7 @@ public sealed class AlertPage : UserControl, ILive
         foreach (var condition in Conditions()) AddLine(condition);
         ShowScope(start.Rule is { Match.Types.Count: > 0 } || start.Trap is { Match.Types.Count: > 0 });
         if (start.Event is { Kind: EventKind.Trap }) _name.Text = _lines[0].Chosen is { } trap ? TrapName(trap) : "";
+        if (start.Event is { Kind: EventKind.Log } line) _name.Text = Cut(line.Text);
 
         var form = Ui.Column(Ui.Text(isNew ? "New alert" : "Change alert", 20, bold: true), Ui.Field("Name", _name),
             Ui.Text("Conditions. Each can be on a different device.", 12, Palette.Muted), _conditions,
@@ -152,10 +158,11 @@ public sealed class AlertPage : UserControl, ILive
         var device = _start.Device;
         if (_start.Rule is { } rule)
             return rule.AllConditions().Select(c => new Condition(device, Reading(device, c.Metric, c.Instance), c.When, c.Value, c.ClearValue, c.Times, c.WithinMinutes));
-        if (_start.Trap is { } trap) return [new(device, Trap(trap.Oid, trap.Name), Times: trap.Times, Within: trap.WithinMinutes)];
+        if (_start.Trap is { } trap) return [new(device, trap.LogText is null ? Trap(trap.Oid, trap.Name) : Choice.Log, Times: trap.Times, Within: trap.WithinMinutes, Text: trap.LogText)];
         if (_start.Pattern is { } pattern)
-            return pattern.Steps.Select(s => new Condition(s.Device, s.Oid is not null ? Trap(s.Oid, s.Label ?? $"Trap {s.Oid}") : Reading(s.Device, s.Metric!, s.Instance), s.When, s.Value));
+            return pattern.Steps.Select(s => new Condition(s.Device, s.LogText is not null ? Choice.Log : s.Oid is not null ? Trap(s.Oid, s.Label ?? $"Trap {s.Oid}") : Reading(s.Device, s.Metric!, s.Instance), s.When, s.Value, Text: s.LogText));
         if (_start.Event is { Kind: EventKind.Trap } received) return [new(device, Trap(received.Source, received.Text))];
+        if (_start.Event is { Kind: EventKind.Log } line) return [new(device, Choice.Log, Text: line.Text)];
         if (_start.Event is { } e) return [new(device, Reading(device, e.Source, e.Instance.Length > 0 ? e.Instance : null), Comparison.Equal, e.Value)];
         if (_start.Reading is { } r)
             return [new(device, Reading(device, r.Metric, r.Instance.Length > 0 ? r.Instance : null), Metric(device, r.Metric)?.Kind == MetricKind.State ? Comparison.Equal : Comparison.Above, r.Value)];
@@ -174,7 +181,7 @@ public sealed class AlertPage : UserControl, ILive
                 PlaceholderText = "Type part of a name", SelectedItem = _devices.FirstOrDefault(d => d.Value == c.Device).Key,
             },
             When = Ui.Choice(Comparisons.Select(Words), w => w, Words(c.When)),
-            Value = new() { Text = Number(c.Value), PlaceholderText = "Value" },
+            Value = new() { Text = c.Text ?? Number(c.Value), PlaceholderText = "Value" },
             Clear = new() { Text = Number(c.Clear), Width = 80 },
             Times = new() { Text = c.Times?.ToString(CultureInfo.CurrentCulture), Width = 60 },
             Within = new() { Text = Number(c.Within), Width = 60 },
@@ -254,7 +261,7 @@ public sealed class AlertPage : UserControl, ILive
                 choices.Add(Reading(id, metric.Id, null));
                 choices.AddRange(device.Values.Where(v => v.Metric == metric.Id && v.Instance.Length > 0).Select(v => Reading(id, metric.Id, v.Instance)));
             }
-        choices.AddRange(_traps[id]);
+        choices.AddRange([.. _traps[id], Choice.Log]);
         if (keep is not null && !choices.Any(c => c.Same(keep))) choices.Add(keep);
         if (line.What.ItemsSource is List<Choice> shown && shown.SequenceEqual(choices)) return;
 
@@ -265,7 +272,7 @@ public sealed class AlertPage : UserControl, ILive
     private async void LoadTraps(string device)
     {
         if (_traps.ContainsKey(device)) return;
-        var known = _state.Config.TrapRules.Where(r => r.Oid.Length > 0 && r.Name.Length > 0 && _state.Devices.GetValueOrDefault(device) is { } d && DeviceRules.Matches(r.Match, d))
+        var known = _state.Config.TrapRules.Where(r => r.LogText is null && r.Name.Length > 0 && _state.Devices.GetValueOrDefault(device) is { } d && DeviceRules.Matches(r.Match, d))
             .Select(r => Trap(r.Oid, r.Name)).DistinctBy(t => t.Oid).ToList();
         _traps[device] = known;
         await AppState.Try(async () =>
@@ -301,13 +308,13 @@ public sealed class AlertPage : UserControl, ILive
     // The rest of the form follows from the conditions
 
     private bool Combined => _lines.Count > 1 && _raise.SelectedIndex == CloseTogether;
-    private bool OnlyTrap => _lines is [{ Chosen.Oid: not null }];
+    private bool OnlyEvent => _lines is [{ Chosen.Happens: true }];
 
     private void Arrange()
     {
         if (_lines.Count == 0) return;
         var devices = _lines.Select(DeviceOf).OfType<string>().Distinct().ToList();
-        var mustCombine = _lines.Count > 1 && (devices.Count > 1 || _lines.Any(l => l.Chosen?.Oid is not null));
+        var mustCombine = _lines.Count > 1 && (devices.Count > 1 || _lines.Any(l => l.Chosen?.Happens == true));
         if (mustCombine && _raise.SelectedIndex != CloseTogether)
         {
             _raise.SelectedIndex = CloseTogether;   // arranges again
@@ -317,8 +324,8 @@ public sealed class AlertPage : UserControl, ILive
         _raiseField.IsVisible = _lines.Count > 1;
         _minutesField.IsVisible = _inOrder.IsVisible = _ongoing.IsVisible = _appliesField.IsVisible = Combined;
         _scopeField.IsVisible = !Combined;
-        _secondsField.IsVisible = !Combined && !OnlyTrap;
-        _test.IsVisible = !OnlyTrap;
+        _secondsField.IsVisible = !Combined && !OnlyEvent;
+        _test.IsVisible = !OnlyEvent;
         _applies.Text = "Only " + Names(devices);
         ShowScope(_scope.SelectedIndex == 1);
 
@@ -326,17 +333,21 @@ public sealed class AlertPage : UserControl, ILive
         for (var i = 0; i < _lines.Count; i++)
         {
             var line = _lines[i];
-            var (trap, states) = (line.Chosen?.Oid is not null, line.HasStates);
-            line.When.IsVisible = !trap;
-            line.State.IsVisible = !trap && states;
-            line.Value.IsVisible = !trap && !states;
-            line.ClearPart.IsVisible = !Combined && !trap && !states;
+            var (happens, log, states) = (line.Chosen?.Happens == true, line.Chosen?.IsLog == true, line.HasStates);
+            line.When.IsVisible = !happens;
+            line.State.IsVisible = !happens && states;
+            line.Value.IsVisible = log || !happens && !states;
+            line.Value.PlaceholderText = log ? "Text" : "Value";
+            Grid.SetColumn(line.Value, log ? 2 : 3);
+            Grid.SetColumnSpan(line.Value, log ? 2 : 1);
+            line.ClearPart.IsVisible = !Combined && !happens && !states;
             line.CountPart.IsVisible = !Combined;
             line.Up.IsVisible = Combined && i > 0;
             line.Remove.IsVisible = _lines.Count > 1;
             unused |= !string.IsNullOrWhiteSpace(line.Clear.Text) || !string.IsNullOrWhiteSpace(line.Times.Text);
         }
-        _note.Text = OnlyTrap ? "A trap has no end, so this alarm stays until someone acknowledges it."
+        _note.Text = OnlyEvent ? "This has no end, so the alarm stays until someone acknowledges it."
+                + (_lines[0].Chosen!.IsLog ? " Shorten the text if other times, names or numbers should count as well." : "")
             : Combined && unused ? "Counting and clear values are not used when conditions have to happen within some minutes." : "";
         _note.IsVisible = _note.Text.Length > 0;
 
@@ -373,6 +384,8 @@ public sealed class AlertPage : UserControl, ILive
             if (DeviceOf(line) is not { } id) return Problem("Choose a device from the list for every condition.");
             if (line.Chosen is not { } what) return Problem("Choose what to watch in every condition.");
             double? value = 0, clear = null, times = null, within = null;
+            var text = what.IsLog ? line.Value.Text?.Trim() ?? "" : null;
+            if (text?.Length < 3) return Problem("Enter at least 3 characters of the log message.");
             if (what.Metric is not null)
             {
                 if (line.HasStates) value = (line.State.SelectedItem as Option)?.Value;
@@ -386,7 +399,7 @@ public sealed class AlertPage : UserControl, ILive
                     || times is null != within is null || times is not null && (times < 2 || times % 1 != 0 || within <= 0))
                     return Problem("To count, enter both how many times (at least 2) and within how many minutes.");
             }
-            read.Add(new(id, what, Comparisons[line.When.SelectedIndex], value, clear, (int?)times, within));
+            read.Add(new(id, what, Comparisons[line.When.SelectedIndex], value, clear, (int?)times, within, text));
         }
 
         var name = _name.Text?.Trim() ?? "";
@@ -398,7 +411,7 @@ public sealed class AlertPage : UserControl, ILive
             {
                 Id = _start.Pattern?.Id ?? _newId, Name = name, Severity = severity.Id, Notify = notify, WithinMinutes = minutes.Value,
                 InOrder = _inOrder.IsChecked == true, CountOngoing = _ongoing.IsChecked == true,
-                Steps = [.. read.Select(c => c.What!.Oid is not null
+                Steps = [.. read.Select(c => c.Text is not null ? new PatternStepDef { Device = c.Device, LogText = c.Text } : c.What!.Oid is not null
                     ? new PatternStepDef { Device = c.Device, Oid = c.What.Oid, Label = TrapName(c.What) }
                     : new PatternStepDef { Device = c.Device, Metric = c.What.Metric, Instance = c.What.Instance, When = c.When, Value = c.Value!.Value })],
             };
@@ -406,11 +419,11 @@ public sealed class AlertPage : UserControl, ILive
 
         var first = read[0];
         var match = _scope.SelectedIndex == 1 && _state.Devices.GetValueOrDefault(first.Device)?.Type is { } type ? new MatchDef { Types = [type] } : new MatchDef { Devices = [first.Device] };
-        if (OnlyTrap)
+        if (OnlyEvent)
             return new TrapRuleDef
             {
-                Id = _start.Trap?.Id ?? _newId, Name = name, Severity = severity.Id, Notify = notify, Match = match, Oid = first.What!.Oid!,
-                Times = first.Times, WithinMinutes = first.Within, Message = "{device}: {rule}",
+                Id = _start.Trap?.Id ?? _newId, Name = name, Severity = severity.Id, Notify = notify, Match = match, Oid = first.What!.Oid ?? "", LogText = first.Text,
+                Times = first.Times, WithinMinutes = first.Within, Message = first.Text is null ? "{device}: {rule}" : "{device}: {text}",
             };
 
         if (!DevicePage.TryNumber(_seconds.Text, out var seconds) || seconds < 0) return Problem("The number of seconds is not valid.");
@@ -468,6 +481,6 @@ public sealed class AlertPage : UserControl, ILive
             _outcome.Children.Add(Ui.Text(combined ? When(f.From) : $"{When(f.From)}, {length}" + (result.Devices > 1 ? $", {NameOf(f.Device)}" : "") + $"  {f.Message}", 12, Palette.Muted));
         }
         if (result.Count > 15) _outcome.Children.Add(Ui.Text($"and {result.Count - 15} more", 12, Palette.Muted));
-        if (_lines.Any(l => l.Chosen?.Oid is not null)) _outcome.Children.Add(Ui.Text("Traps can be tested only as far back as they have been recorded.", 11, Palette.Muted));
+        if (_lines.Any(l => l.Chosen?.Happens == true)) _outcome.Children.Add(Ui.Text("Traps and log messages can be tested only as far back as they have been recorded.", 11, Palette.Muted));
     }
 }

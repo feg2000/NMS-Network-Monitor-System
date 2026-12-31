@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Lextm.SharpSnmpLib;
 using Lextm.SharpSnmpLib.Messaging;
 using Lextm.SharpSnmpLib.Security;
+using NetworkMonitor.Core;
 using NetworkMonitor.Core.Configuration;
 using NetworkMonitor.Server.Snmp;
 using NetworkMonitor.Server.Storage;
@@ -23,7 +24,7 @@ public sealed class TrapReceiver(ConfigStore config, ServerOptions options, Even
     public long Accepted => Interlocked.Read(ref _accepted);
     public long Rejected => Interlocked.Read(ref _rejected);
 
-    public async Task RunAsync(Func<TrapMessage, Task> handle, CancellationToken ct)
+    public async Task RunAsync(Action<TrapMessage> handle, CancellationToken ct)
     {
         var settings = config.Current.System.Traps;
         if (!settings.Enabled) return;
@@ -46,12 +47,12 @@ public sealed class TrapReceiver(ConfigStore config, ServerOptions options, Even
                 if (Read(config.Current, buffer, received.ReceivedBytes, source) is { } trap)
                 {
                     Interlocked.Increment(ref _accepted);
-                    await handle(trap);
+                    handle(trap);
                 }
                 else
                 {
                     Interlocked.Increment(ref _rejected);
-                    events.AddRejected(source.ToString(), WhyRejected(config.Current, source), DateTimeOffset.UtcNow);
+                    events.AddRejected(EventKind.Trap, "traps", source.ToString(), WhyRejected(config.Current, source), DateTimeOffset.UtcNow);
                 }
             }
             catch (OperationCanceledException) { return; }

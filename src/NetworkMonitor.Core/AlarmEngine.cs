@@ -97,6 +97,12 @@ public sealed class AlarmEngine
         return ports;
     }
 
+    /// <summary>Tells that a switch port was seen working by the server that polled the device before.</summary>
+    public void PortWorked(string device, string port)
+    {
+        lock (_lock) Worked(device).Add(PortNames.Key(port));
+    }
+
     /// <summary>Forgets devices that another server now owns, without clearing their alarms.</summary>
     public void Release(IEnumerable<string> devices)
     {
@@ -275,13 +281,19 @@ public sealed class AlarmEngine
         }
     }
 
-    public void Trap(DeviceDef device, string? type, string trapOid, IReadOnlyDictionary<string, string> variables, DateTimeOffset now)
+    public void Trap(DeviceDef device, string? type, string trapOid, IReadOnlyDictionary<string, string> variables, DateTimeOffset now) =>
+        Happened(device, type, r => r.LogText is null && r.Oid == trapOid, variables, TrapText.Words(variables) ?? "", now);
+
+    public void Log(DeviceDef device, string? type, string message, DateTimeOffset now) =>
+        Happened(device, type, r => r.LogText is not null && LogText.Contains(message, r.LogText), new Dictionary<string, string>(), message, now);
+
+    private void Happened(DeviceDef device, string? type, Func<TrapRuleDef, bool> isMeant, IReadOnlyDictionary<string, string> variables, string text, DateTimeOffset now)
     {
         lock (_lock)
         {
             foreach (var rule in _config.TrapRules)
             {
-                if (!rule.Enabled || rule.Oid != trapOid
+                if (!rule.Enabled || !isMeant(rule)
                     || !DeviceRules.Matches(rule.Match, device.Id, type, device.Site, device.Tags)) continue;
                 var instance = rule.InstanceOid is null
                     ? ""
@@ -297,7 +309,7 @@ public sealed class AlarmEngine
                 }
                 if (rule.Severity is not null)
                     Raise(Key(rule.Id, device.Id, instance), rule.Id, device, type, instance, rule.Severity,
-                        Message(rule.Message, rule.Name, device, instance).Replace("{text}", TrapText.Words(variables) ?? ""), now);
+                        Message(rule.Message, rule.Name, device, instance).Replace("{text}", text), now);
             }
         }
     }

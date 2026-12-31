@@ -50,13 +50,19 @@ public class DesktopTests
         [
             new() { Time = DateTimeOffset.UtcNow, Device = "v1", Kind = EventKind.State, Source = "doors", Value = 1, Text = "Doors: Closed \u2192 Open" },
             new() { Time = DateTimeOffset.UtcNow, Device = "v1", Kind = EventKind.Trap, Source = "1.3.6.1.4.1.9.1", Text = "Fan failed", Count = 7, LastTime = DateTimeOffset.UtcNow },
+            new() { Time = DateTimeOffset.UtcNow, Device = "v1", Kind = EventKind.Log, Source = "su", Value = 2, Text = "su: failed for root", Detail = [] },
         ], false));
         public Task StartDiscoveryAsync(string device) => Task.CompletedTask;
         public Task<DiscoveryStatus> GetDiscoveryAsync() => Task.FromResult(new DiscoveryStatus());
         public Task AddDiscoveredAsync(List<string> keys) => Task.CompletedTask;
+        public List<UserInfo> Users { get; } = [new("tester", Role.Admin, false)];
+        public Task<List<UserInfo>> GetUsersAsync() => Task.FromResult(Users.ToList());
+        public Task SaveUserAsync(string name, UserRequest user) { Users.RemoveAll(u => u.Name == name); Users.Add(new(name, user.Role, user.Disabled)); return Task.CompletedTask; }
+        public Task DeleteUserAsync(string name) { Users.RemoveAll(u => u.Name == name); return Task.CompletedTask; }
+        public Task ChangePasswordAsync(PasswordChange change) => Task.CompletedTask;
     }
 
-    private static async Task Run(Action<Window, Shell, FakeClient> test)
+    private static async Task Run(Action<Window, Shell, FakeClient> test, Role role = Role.Engineer)
     {
         var config = new UiConfig
         {
@@ -88,7 +94,7 @@ public class DesktopTests
         await Task.Run(() => session.Dispatch(() =>
         {
             var client = new FakeClient(config);
-            var state = new AppState(client, Role.Engineer);
+            var state = new AppState(client, role);
             state.SetConfig(config);
             var shell = new Shell(state, "tester", "", () => Task.CompletedTask);
             client.Open = state.OpenAlert;
@@ -177,6 +183,19 @@ public class DesktopTests
         CreateFromEvent(window, shell, 1);
         Press(window, "Save alert");
         Assert.Equal(("Fan failed", "1.3.6.1.4.1.9.1", "v1"), (client.SavedTrap!.Name, client.SavedTrap.Oid, Assert.Single(client.SavedTrap.Match.Devices)));
+
+        CreateFromEvent(window, shell, 2);
+        Last<TextBox>(window, "Value").Text = "ab";
+        Press(window, "Save alert");
+        Assert.Null(client.SavedTrap.LogText);   // too short
+        Last<TextBox>(window, "Value").Text = "failed for";
+        Press(window, "Add condition");
+        Choose(window, "Condition", "Speed");
+        Last<TextBox>(window, "Value").Text = "5";
+        window.GetVisualDescendants().OfType<Button>().Last(b => b.Content as string == "Remove").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Draw(window);
+        Press(window, "Save alert");
+        Assert.Equal(("failed for", "", "su: failed for root"), (client.SavedTrap.LogText, client.SavedTrap.Oid, client.SavedTrap.Name));
     });
 
     [Fact]
@@ -285,6 +304,78 @@ public class DesktopTests
         double Distance(string port, string device) => Point.Distance(diagram.PortLabels.Single(p => p.Port == port).At, diagram.CenterOf(device)!.Value);
         Assert.All(["ge1", "ge2"], port => Assert.True(Distance(port, "v1") < Distance(port, "v2")));
         Assert.All(["ge7", "ge8"], port => Assert.True(Distance(port, "v2") < Distance(port, "v1")));
+    });
+
+    [Fact]
+    public Task AnAdministratorAddsBlocksAndDeletesAnAccount() => Run((window, _, client) =>
+    {
+        Press(window, "Accounts");
+        Press(window, "Add account");
+        Last<TextBox>(window, "Name").Text = "TESTER";
+        Last<TextBox>(window, "Password").Text = "a-long-password";
+        Press(window, "Save account");
+        Assert.Single(client.Users);   // the name is taken
+
+        Last<TextBox>(window, "Name").Text = "maria";
+        Last<ComboBox>(window, "Role").SelectedIndex = 1;
+        Press(window, "Save account");
+        Assert.Contains(new("maria", Role.Operator, false), client.Users);
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text?.Contains("a-long-password") == true);
+
+        void Edit() => window.GetVisualDescendants().OfType<Button>().Last(b => b.Content as string == "Edit").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Edit();
+        Draw(window);
+        window.GetVisualDescendants().OfType<CheckBox>().Single().IsChecked = true;
+        Press(window, "Save account");
+        Assert.Contains(new("maria", Role.Operator, true), client.Users);
+
+        Edit();
+        Draw(window);
+        Press(window, "Delete");
+        Assert.Equal(2, client.Users.Count);   // only after a second click
+        Press(window, "Click again to delete");
+        Assert.Single(client.Users);
+    }, Role.Admin);
+
+    [Fact]
+    public Task OnlyAdministratorsSeeTheAccounts() => Run((window, _, _) =>
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "Accounts"));
+
+    private static (AppState State, TopologyDiagram Diagram, Window Window) Diagram(IEnumerable<string> devices, params (string From, string To)[] links)
+    {
+        var config = new UiConfig { Version = "1", SystemName = "", Links = [.. links.Select(l => new LinkDef { From = l.From, FromPort = "a", To = l.To, ToPort = "b" })] };
+        var state = new AppState(new FakeClient(config), Role.Engineer);
+        state.SetConfig(config);
+        state.Apply(new() { Node = "n", ConfigVersion = "1", Full = true, Devices = [.. devices.Select(d => new DeviceStatus { Id = d, Name = d, Enabled = true, Connected = true })], Alarms = [] });
+        var diagram = new TopologyDiagram(state, new WidgetDef());
+        var window = new Window { Width = 1000, Height = 700, Content = diagram };
+        window.Show();
+        Draw(window);
+        return (state, diagram, window);
+    }
+
+    [Fact]
+    public Task ASecondPathDoesNotPassBehindDevicesItIsNotConnectedTo() => Run((_, _, _) =>
+    {
+        // A ring of switches whose closing links have other devices between their ends.
+        var (state, diagram, window) = Diagram(["root", "a", "b", "c", "d", "a1", "b1"],
+            ("root", "a"), ("root", "b"), ("root", "c"), ("root", "d"), ("a", "a1"), ("b", "b1"), ("a", "d"), ("a1", "c"), ("b1", "d"));
+        foreach (var link in state.Config.Links.TakeLast(3))
+            foreach (var other in state.Devices.Keys.Where(d => d != link.From && d != link.To))
+                for (var t = 0.0; t <= 1; t += 0.02)
+                    Assert.True(Point.Distance(diagram.PointOn(link, t), diagram.CenterOf(other)!.Value) > 25, $"{link.From}-{link.To} passes {other}");
+        window.Close();
+    });
+
+    [Fact]
+    public Task ANewInstallationShowsItsFirstDeviceToClick() => Run((_, _, _) =>
+    {
+        var (state, diagram, window) = Diagram(["main"]);
+        string? opened = null;
+        state.OpenDevice = id => opened = id;
+        Click(window, diagram, diagram.CenterOf("main")!.Value);
+        Assert.Equal("main", opened);
+        window.Close();
     });
 
     [Fact]

@@ -18,7 +18,7 @@ public sealed class EventsPage : UserControl
         [("Last hour", 1 / 24.0), ("Last 24 hours", 1), ("Last 7 days", 7), ("Last 30 days", 30), ("Last 90 days", 90), ("Choose dates", 0)];
     private static readonly (string Name, EventKind[] Kinds)[] Groups =
     [
-        ("Alarms", [EventKind.AlarmRaised, EventKind.AlarmCleared, EventKind.AlarmAcknowledged]), ("Traps", [EventKind.Trap]),
+        ("Alarms", [EventKind.AlarmRaised, EventKind.AlarmCleared, EventKind.AlarmAcknowledged]), ("Traps", [EventKind.Trap]), ("Logs", [EventKind.Log]),
         ("State changes", [EventKind.State]), ("Connection", [EventKind.Connection]), ("Settings", [EventKind.Change]),
     ];
 
@@ -139,7 +139,7 @@ public sealed class EventsPage : UserControl
 
     /// <summary>Alarms already have an alert, and settings changes are made by people.</summary>
     private bool CanAlert(EventItem e) => _state.Role >= Role.Engineer && _state.Devices.ContainsKey(e.Device)
-        && e is { Kind: EventKind.State or EventKind.Connection, Value: not null } or { Kind: EventKind.Trap, Source.Length: > 0 };
+        && e is { Kind: EventKind.State or EventKind.Connection, Value: not null } or { Kind: EventKind.Trap, Source.Length: > 0 } or { Kind: EventKind.Log, Detail: not null };
 
     private static (string Name, IBrush Color) Kind(EventKind kind) => kind switch
     {
@@ -151,12 +151,14 @@ public sealed class EventsPage : UserControl
     private Control Line(EventItem e)
     {
         var (kind, color) = Kind(e.Kind);
+        if (e is { Kind: EventKind.Log, Value: >= 0 and < 8 and var level })
+            (kind, color) = ($"Log, {LogText.Levels[(int)level]}", level <= 3 ? Palette.Down : level == 4 ? Palette.Series[1] : Palette.Muted);
         if (e is { Kind: EventKind.AlarmRaised, Severity: not null }) color = _state.SeverityBrush(e.Severity);
         var text = Ui.Text(e.Text + (e.User is { Length: > 0 } ? $" (by {e.User})" : "") + (e.Count > 1 && e.LastTime is { } last
             ? $"  \u00d7 {e.Count} until {last.ToLocalTime().ToString("T", CultureInfo.CurrentCulture)}" : ""), 13);
         if (e.Detail is { Count: > 0 }) ToolTip.SetTip(text, string.Join('\n', e.Detail.Select(d => $"{d.Key} = {d.Value}")));
 
-        var grid = new Grid { ColumnDefinitions = new(_device is null ? "150,100,200,*,Auto" : "150,100,0,*,Auto"), MinHeight = 28 };
+        var grid = new Grid { ColumnDefinitions = new(_device is null ? "150,110,200,*,Auto" : "150,110,0,*,Auto"), MinHeight = 28 };
         List<Control> cells =
         [
             Ui.Text(e.Time.ToLocalTime().ToString("G", CultureInfo.CurrentCulture), 12, Palette.Muted), Ui.Text(kind, 12, color, bold: true),
