@@ -16,6 +16,9 @@ system:
     enabled: true
     address: 0.0.0.0
     port: 162
+  logs:                    # the devices' own messages (syslog, UDP)
+    enabled: true
+    port: 514
   storage:
     rawRetentionDays: 14
     summaryRetentionDays: 730    # 5-minute minimum, average and maximum

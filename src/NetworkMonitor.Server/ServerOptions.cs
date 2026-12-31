@@ -15,6 +15,7 @@ public sealed record ServerOptions
     public required string ClusterKey { get; init; }
     public string ConfigFolder { get; init; } = "config";
     public int? TrapPort { get; init; }
+    public int? LogPort { get; init; }
 
     /// <summary>Password for the first "admin" account, used only while no accounts exist.</summary>
     public string? AdminPassword { get; init; }
@@ -36,6 +37,7 @@ public sealed record ServerOptions
             ClusterKey = Need("CLUSTER_KEY"),
             ConfigFolder = c["CONFIG"] ?? "config",
             TrapPort = c["TRAP_PORT"] is { } port ? int.Parse(port) : null,
+            LogPort = c["LOG_PORT"] is { } logPort ? int.Parse(logPort) : null,
             AdminPassword = c["ADMIN_PASSWORD"],
             MetricsToken = c["METRICS_TOKEN"],
             AllowHttp = c["ALLOW_HTTP"] == "true",

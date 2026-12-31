@@ -101,7 +101,7 @@ public sealed record LiveUpdate
     public List<Alarm>? Alarms { get; init; }
 }
 
-public enum EventKind { State, Connection, Trap, AlarmRaised, AlarmCleared, AlarmAcknowledged, Change }
+public enum EventKind { State, Connection, Trap, AlarmRaised, AlarmCleared, AlarmAcknowledged, Change, Log }
 
 /// <summary>One line of the event history.</summary>
 public sealed record EventItem
@@ -113,7 +113,7 @@ public sealed record EventItem
     public EventKind Kind { get; init; }
     public string Text { get; init; } = "";
 
-    /// <summary>The metric, trap OID or alarm rule it came from.</summary>
+    /// <summary>The metric, trap OID, alarm rule or logging program it came from.</summary>
     public string Source { get; init; } = "";
     public string Instance { get; init; } = "";
     public double? Value { get; init; }
@@ -144,7 +144,7 @@ public sealed record EventPage(List<EventItem> Items, bool More);
 public sealed record AlertTestRequest(AlarmRuleDef Rule, double Days);
 public sealed record PatternTestRequest(PatternRuleDef Rule, double Days);
 
-/// <summary>A trap that a combined alert waits for, passed between servers.</summary>
+/// <summary>A trap or log message that a combined alert waits for, passed between servers.</summary>
 public sealed record TrapSeen(Guid Id, string Device, string Oid, DateTimeOffset Time);
 public sealed record Firing(string Device, string Message, DateTimeOffset From, DateTimeOffset? To);
 
@@ -153,9 +153,19 @@ public sealed record AlertTestResult(int Count, DateTimeOffset Since, int Device
 
 public enum Role { Viewer, Operator, Engineer, Admin }
 public sealed record LoginRequest(string Name, string Password);
-public sealed record LoginResponse(string Token, string Name, Role Role, DateTimeOffset ExpiresAt);
+public sealed record LoginResponse(string Token, string Name, Role Role, DateTimeOffset ExpiresAt, bool Company = false);
+public sealed record PasswordChange(string Current, string New);
+
+/// <summary>Ways to sign in besides a name and password.</summary>
+public sealed record SignInOptions(CompanySignInInfo? Company);
+public sealed record CompanySignInInfo(string Name, string AuthorizeUrl, string ClientId, string Scopes, string RedirectUri);
+
+/// <summary>The code that the company's sign-in page gave to the app, and the app's proof that it asked for it.</summary>
+public sealed record CompanyLogin(string Code, string Verifier, string Nonce, string RedirectUri);
 public sealed record UserRequest(string? Password, Role Role, bool Disabled);
-public sealed record UserInfo(string Name, Role Role, bool Disabled);
+
+/// <param name="Company">Signs in with the company account, which also decides the role.</param>
+public sealed record UserInfo(string Name, Role Role, bool Disabled, bool Company = false, bool Locked = false, DateTimeOffset? LastLogin = null);
 
 public sealed record DeviceSettings(DeviceOverride Values, bool FromFile);
 public sealed record DiscoveryRequest(string Device);

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -64,27 +65,60 @@ public sealed class MainWindow : Window
         var password = new TextBox { PasswordChar = '•', Width = 300 };
         var problem = Ui.Text(message ?? "", 13, Palette.Down);
         Button button = null!;
-        async Task SignIn()
+        var company = Ui.Column();
+        async Task SignIn(Func<Task> login)
         {
-            button.IsEnabled = false;
+            button.IsEnabled = company.IsEnabled = false;
             problem.Text = "";
             await AppState.Try(async () =>
             {
-                await client.LoginAsync(name.Text ?? "", password.Text ?? "");
-                var state = new AppState(client, client.Session!.Role);
+                await login();
+                var state = new AppState(client, client.Session!.Role) { CompanyAccount = client.Session.Company };
                 state.SetConfig(await client.GetConfigAsync());
                 ShowMain(client, state);
             }, text => problem.Text = text);
-            button.IsEnabled = true;
+            button.IsEnabled = company.IsEnabled = true;
         }
-        button = Ui.Button("Sign in", () => _ = SignIn(), primary: true);
+        button = Ui.Button("Sign in", () => _ = SignIn(() => client.LoginAsync(name.Text ?? "", password.Text ?? "")), primary: true);
         button.IsDefault = true;
-        var form = Ui.Column(Ui.Text("Network Monitor", 26, bold: true), Ui.Field("Name", name), Ui.Field("Password", password), button, problem);
+        var form = Ui.Column(Ui.Text("Network Monitor", 26, bold: true), Ui.Field("Name", name), Ui.Field("Password", password), button, company, problem,
+            Ui.Text($"Version {typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]}", 11, Palette.Muted));
+        _ = AppState.Try(async () =>
+        {
+            if ((await client.GetSignInAsync()).Company is { } info) company.Children.Add(CompanyButton(client, info, SignIn, problem));
+        }, _ => { });
         form.Width = 300;
         form.HorizontalAlignment = HorizontalAlignment.Center;
         form.VerticalAlignment = VerticalAlignment.Center;
         Content = form;
         name.AttachedToVisualTree += (_, _) => (string.IsNullOrEmpty(name.Text) ? name : password).Focus();
+    }
+
+    private Control CompanyButton(NmsClient client, CompanySignInInfo info, Func<Func<Task>, Task> signIn, TextBlock message)
+    {
+        var place = new ContentControl();
+        void Offer() => place.Content = Ui.Button($"Sign in with {info.Name}", () =>
+        {
+            var stop = new CancellationTokenSource();
+            place.Content = Ui.Row(Ui.Text("Continue in your browser.", 13, Palette.Muted), Ui.Button("Cancel", stop.Cancel));
+            message.Text = "";
+            _ = AppState.Try(async () =>
+            {
+                try
+                {
+                    var login = await BrowserSignIn.RunAsync(info, async address =>
+                    {
+                        if (!await Launcher.LaunchUriAsync(address)) throw new ApiException("The browser could not be opened.");
+                    }, stop.Token);
+                    Activate();
+                    await signIn(() => client.LoginCompanyAsync(login));
+                }
+                catch (OperationCanceledException) { }
+                finally { Offer(); }
+            }, text => message.Text = text);
+        });
+        Offer();
+        return place;
     }
 
     private void ShowMain(NmsClient client, AppState state)
@@ -141,6 +175,7 @@ public sealed class MainWindow : Window
 public sealed class Shell : UserControl
 {
     private readonly AppState _state;
+    private readonly string _user;
     private readonly StackPanel _menu = new() { Spacing = 2, Margin = new(8) };
     private readonly ContentControl _screen = new() { Margin = new(8), HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly StackPanel _counts = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -152,14 +187,14 @@ public sealed class Shell : UserControl
 
     public Shell(AppState state, string user, string startView, Func<Task> signOut)
     {
-        _state = state;
+        (_state, _user) = (state, user);
         state.OpenDevice = OpenDevice;
         state.OpenEvents = OpenEvents;
         state.OpenAlert = OpenAlert;
         _banner = new() { Background = Palette.Down, Padding = new(12, 6), Child = _warning, IsVisible = false };
 
         var header = new DockPanel { Background = Palette.Panel, Height = 54 };
-        var right = Ui.Row(_link, Ui.Text($"{user} ({state.Role})", 13), Ui.Button("Sign out", () => _ = signOut()));
+        var right = Ui.Row(_link, Ui.Button($"{user} ({state.Role})", () => Show("", new PasswordPage(state, user, () => OpenView(_view)))), Ui.Button("Sign out", () => _ = signOut()));
         right.Margin = new(0, 0, 14, 0);
         _title.Margin = new(16, 0, 24, 0);
         DockPanel.SetDock(right, Dock.Right);
@@ -208,6 +243,23 @@ public sealed class Shell : UserControl
             button.Padding = new(12, 9);
             _menu.Children.Add(button);
         }
+        if (_state.Role < Role.Admin) return;
+        var accounts = Ui.Button("Accounts", () => Show(AccountsPlace, new AccountsPage(_state, _user)));
+        (accounts.HorizontalAlignment, accounts.HorizontalContentAlignment) = (HorizontalAlignment.Stretch, HorizontalAlignment.Left);
+        accounts.Background = _device == AccountsPlace ? Palette.PanelLight : Brushes.Transparent;
+        accounts.Padding = new(12, 9);
+        _menu.Children.Add(accounts);
+    }
+
+    private const string AccountsPlace = "/accounts";
+
+    /// <summary>Shows a page that is not in the configuration. It stays open when a colleague changes that.</summary>
+    private void Show(string place, Control page)
+    {
+        _device = place;
+        BuildMenu();
+        SetWatch(new());
+        _screen.Content = page;
     }
 
     public void OpenView(string id)

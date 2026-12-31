@@ -15,6 +15,9 @@ public sealed class AppState(INmsClient client, Role role)
 
     public INmsClient Client => client;
     public Role Role => role;
+
+    /// <summary>Signed in with a company account, so there is no password here to change.</summary>
+    public bool CompanyAccount { get; init; }
     public UiConfig Config { get; private set; } = new() { Version = "", SystemName = "" };
     public IReadOnlyDictionary<string, DeviceStatus> Devices => _devices;
     public List<Alarm> Alarms { get; private set; } = [];

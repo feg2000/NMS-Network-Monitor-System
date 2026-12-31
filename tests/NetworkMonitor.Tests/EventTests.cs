@@ -91,7 +91,7 @@ public class EventTests(PostgresFixture postgres)
 
         for (var i = 0; i < 240; i++) log.AddTrap(new(), "d", "1.3.6.1.6.3.1.1.5.3", Port3, now.AddMilliseconds(i));
         for (var i = 0; i < 500; i++) log.AddTrap(new(), "d", $"1.3.7.{i}", new Dictionary<string, string>(), now);
-        for (var i = 0; i < 50; i++) log.AddRejected("10.9.9.9", "no device has this address", now);
+        for (var i = 0; i < 50; i++) log.AddRejected(EventKind.Trap, "traps", "10.9.9.9", "no device has this address", now);
         await log.FlushAsync(Ct);
         await log.FinishAsync(Ct);
 
@@ -121,7 +121,8 @@ public class EventTests(PostgresFixture postgres)
             insert into alarms (id, key, device, rule, instance, severity, message, channels, raised_at, cleared_at, acknowledged_at, acknowledged_by, is_open)
             values (gen_random_uuid(), 'k', 'd', 'r', '', 'major', '100% full', '{}', now() - interval '30 min', now() - interval '20 min', now() - interval '10 min', 'olivia', false);
             insert into audit (time, user_name, address, action, target) values
-                (now() - interval '5 min', 'eve', '', 'device-settings', 'd'), (now() - interval '4 min', 'eve', '', 'login', ''), (now() - interval '3 min', 'eve', '', 'alert-rule', 'd')
+                (now() - interval '5 min', 'eve', '', 'device-settings', 'd'), (now() - interval '4 min', 'eve', '', 'login', '');
+            insert into audit (time, user_name, address, action, target, detail) values (now() - interval '3 min', 'eve', '', 'alert-rule', 'user-1', '{"name": "Too hot"}')
             """);
 
         var store = new EventStore(db);
@@ -133,6 +134,7 @@ public class EventTests(PostgresFixture postgres)
         Assert.Equal("Connection State", await Kinds(new() { Kinds = [EventKind.State, EventKind.Connection] }));
         Assert.Equal("AlarmRaised", await Kinds(new() { Kinds = [EventKind.AlarmRaised], Search = "100%" }));
         Assert.Equal("", await Kinds(new() { Search = "1_0" }));   // not a wildcard
+        Assert.Equal("Alert saved: Too hot", Assert.Single((await store.QueryAsync(new() { From = now.AddHours(-1), To = now, Search = "too hot" }, [], Ct)).Items).Text);
         Assert.Equal("Connection", await Kinds(new() { Search = "name of the other" }, "other"));
         Assert.Equal("AlarmCleared AlarmRaised", await Kinds(new() { Device = "d", Offset = 2, Limit = 2 }));
         Assert.True((await store.QueryAsync(new() { From = now.AddHours(-1), To = now, Limit = 2 }, [], Ct)).More);
@@ -159,5 +161,75 @@ public class EventTests(PostgresFixture postgres)
         Assert.Equal(0, (await Test(Flapping(4))).Count);
         var gone = Assert.Single((await Test(new() { Id = "x", Severity = "x", Metric = "reachable", When = Comparison.Equal, Value = 0 })).Firings);
         Assert.Equal(60, (gone.To!.Value - gone.From).TotalMinutes, 0.1);
+    }
+
+    [Theory]
+    [InlineData("<189>29: *Mar  1 18:46:11.123: %LINK-3-UPDOWN: Interface Gi0/1, changed state to down", 5, "LINK-3-UPDOWN", "%LINK-3-UPDOWN: Interface Gi0/1, changed state to down")]
+    [InlineData("<34>Oct 11 22:14:15 mymachine su[230]: 'su root' failed on /dev/pts/8", 2, "su", "su: 'su root' failed on /dev/pts/8")]
+    [InlineData("<165>1 2026-10-11T22:14:15.003Z host.example.com evntslog - ID47 [a@32473 i=\"3\" s=\"x] y\"][b@1 q=\"1\"] An event", 5, "evntslog", "evntslog: An event")]
+    [InlineData("<11>1 - - - - - - \uFEFFOnly text", 3, "", "Only text")]
+    [InlineData("<30>2026-10-11T22:14:15+01:00 ap1 hostapd: station joined\n", 6, "hostapd", "hostapd: station joined")]
+    [InlineData("<4>kernel: disk full", 4, "kernel", "kernel: disk full")]
+    [InlineData("no priority at all", 5, "", "no priority at all")]
+    [InlineData("<999>odd", 5, "", "<999>odd")]
+    public void LogMessagesOfDifferentStylesAreUnderstood(string sent, int level, string program, string text)
+    {
+        var line = LogText.Parse(System.Text.Encoding.UTF8.GetBytes(sent))!;
+        Assert.Equal((level, program, text), (line.Level, line.Program, line.Text));
+    }
+
+    [Fact]
+    public void AnEmptyLogMessageIsIgnoredAndALongOneIsCut()
+    {
+        Assert.Null(LogText.Parse("<13>\0\r\n"u8));
+        Assert.Equal(LogText.MaxLength, LogText.Parse(System.Text.Encoding.UTF8.GetBytes("<13>" + new string('x', 9000)))!.Text.Length);
+    }
+
+    [Fact]
+    public async Task LogCopiesAreIgnoredButRepetitionsAreCountedAndFloodsLimited()
+    {
+        await using var db = await postgres.CreateDatabase();
+        var log = new EventLog(db, NullLogger<EventLog>.Instance);
+        var now = DateTimeOffset.UtcNow;
+
+        // Two servers each receive the same line twice, so it was sent twice.
+        Assert.Equal([true, true, false, false], new[] { "a", "a", "b", "b" }.Select(via => log.IsNewLog("d", "x", via, now)));
+        Assert.True(log.IsNewLog("d", "x", "b", now));
+
+        for (var i = 0; i < 3; i++) log.AddLog("d", 4, 1, "p", "p: the same", 20, now);
+        for (var i = 0; i < 50; i++) log.AddLog("d", 4, 1, "p", $"p: number {i}", 20, now);
+        log.AddTrap(new(), "d", "1.3.6.1.6.3.1.1.5.3", Port3, now);   // has its own limit
+        await log.FlushAsync(Ct);
+        await log.FinishAsync(Ct);
+        var store = new EventStore(db);
+        var all = (await store.QueryAsync(new() { From = now.AddHours(-1), To = now.AddHours(1) }, [], Ct)).Items;
+        Assert.Equal(3, Assert.Single(all, e => e.Text == "p: the same").Count);
+        Assert.Equal(31, Assert.Single(all, e => e is { Text: "Many more log messages", Kind: EventKind.Log, Device: "d" }).Count);
+        Assert.Single(all, e => e.Kind == EventKind.Trap);
+
+        // The test on past data finds log messages for a combined alert.
+        var rule = new PatternRuleDef { Steps = [new() { Device = "d", LogText = "NUMBER 7" }, new() { Device = "d", Oid = "1.3.6.1.6.3.1.1.5.3" }] };
+        var (_, seen) = await new AlertTester(db).ReadStepsAsync(rule, now.AddMinutes(-5), Ct);
+        Assert.Single(PatternEvaluator.Replay(rule, [], seen, now.AddMinutes(1)));
+
+        await Execute(db, "update events set time = time - interval '40 days'");
+        Assert.Equal(21, await store.DropExpiredAsync(90, 30, Ct));   // the trap stays longer
+    }
+
+    [Fact]
+    public void ALogMessageRaisesAnAlarmThatEndsWhenAcknowledged()
+    {
+        var engine = new AlarmEngine();
+        var device = new DeviceDef { Id = "d", Name = "Router" };
+        engine.Configure(new() { System = new(), Devices = [device], TrapRules = [new() { Id = "r", Name = "Login", LogText = "login failed", Severity = "x", Times = 2, WithinMinutes = 5, Message = "{device}: {text}" }] }, DateTimeOffset.UtcNow);
+        engine.Log(device, null, "%SEC-4: Login Failed for root", DateTimeOffset.UtcNow);
+        engine.Log(device, null, "something else", DateTimeOffset.UtcNow);
+        engine.Trap(device, null, "", new Dictionary<string, string>(), DateTimeOffset.UtcNow);
+        Assert.Empty(engine.Current());
+        engine.Log(device, null, "%SEC-4: Login Failed for root", DateTimeOffset.UtcNow);
+        var alarm = Assert.Single(engine.Current());
+        Assert.Equal("Router: %SEC-4: Login Failed for root", alarm.Message);
+        engine.Acknowledge("d", alarm.Id, "me", DateTimeOffset.UtcNow);
+        Assert.Empty(engine.Current());
     }
 }

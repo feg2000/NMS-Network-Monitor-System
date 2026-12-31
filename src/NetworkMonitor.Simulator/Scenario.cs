@@ -9,6 +9,7 @@ public sealed class Scenario
     public string Community { get; set; } = "public";
     public V3User V3 { get; set; } = new();
     public List<string> TrapTargets { get; set; } = [];
+    public List<string> LogTargets { get; set; } = [];
     public Dictionary<string, Kind> Kinds { get; set; } = [];
     public List<SimDevice> Devices { get; set; } = [];
 
@@ -123,5 +124,8 @@ public sealed class Fault
     /// <summary>Only sends a trap with this OID, and Text as its explanation.</summary>
     public string? Trap { get; set; }
     public string Text { get; set; } = "";
+
+    /// <summary>Only sends this log message.</summary>
+    public string? Log { get; set; }
     public double Value { get; set; }
 }

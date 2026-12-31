@@ -47,12 +47,37 @@ data** shows when it would have been raised, using the detailed readings that ar
 
 All traps from known devices are kept for `eventRetentionDays`, with or without a rule. Repetitions within a minute are
 combined. Traps from unknown addresses or with a wrong login are summarised once an hour for each sender. Set
-`events: false` on a state that changes all the time, such as doors. The devices' own logs (syslog) are not collected.
+`events: false` on a state that changes all the time, such as doors.
+
+### The devices' own log messages
+
+Most switches, routers, firewalls and servers can send their log (syslog). Tell each device to send it to every server,
+to UDP port 514. The messages then appear under **Events**, and **Create alert** makes an alert from one.
+
+```yaml
+system:
+  logs:
+    enabled: true
+    level: notice        # less important messages are ignored
+    maxPerMinute: 100    # different messages kept from one device
+  storage:
+    logRetentionDays: 30
+```
+
+Only messages from the addresses of known devices are accepted. Syslog has no proof of who sent a message, so anyone in
+the network could forge one. Do not base an alert on it alone if that matters. TCP and TLS are not supported.
+
+In the files, an alert for a log message is a trap rule with `logText` instead of `oid`:
+
+```yaml
+trapRules:
+  - { id: login-failed, name: Failed sign-ins, logText: "LOGIN_FAILED", times: 5, withinMinutes: 10, severity: major, message: "{device}: {text}" }
+```
 
 ## Combined alerts
 
 **Add condition** in the alert form adds conditions, also on other devices. Each can be a reading, a lost connection or a
-trap. Readings of one device can be combined as "all at the same time" or "any". With traps or several devices, all
+trap or log message. Readings of one device can be combined as "all at the same time" or "any". Otherwise, all
 conditions have to happen within some minutes. In the files these are `patternRules`:
 
 ```yaml
@@ -98,10 +123,10 @@ link closes a loop, so it is a second path. The app does not know which path the
 
 Measured with `tools\load-test.ps1` on a 4-core laptop (i7-8650U) that also ran the simulator and the database:
 
-| 5,000 devices, 49 readings each, every 10 s | |
+| 5,000 devices, about 50 readings each, every 10 s | |
 |---|---|
-| Readings per second | about 25,700 |
-| Each of 2 servers | 1 CPU core, 850 MB memory |
+| Readings per second | about 25,600 |
+| Each of 2 servers | 1.5 CPU cores, 1 GB memory |
 | Stored per second | about 8,700 |
 
 Storage at that rate would be about 70 GB a day, because every simulated traffic counter changes all the time. Set

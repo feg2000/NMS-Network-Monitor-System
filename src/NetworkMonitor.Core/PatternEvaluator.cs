@@ -50,10 +50,11 @@ public sealed class PatternEvaluator(PatternRuleDef rule)
             }
     }
 
+    /// <param name="oid">For a log message, LogText.Key of the text that a step looks for.</param>
     public void Trap(string device, string oid, DateTimeOffset time)
     {
         for (var i = 0; i < _steps.Length; i++)
-            if (rule.Steps[i].Device == device && rule.Steps[i].Oid == oid) _steps[i].Began.Add(time);
+            if (rule.Steps[i] is var s && s.Device == device && (s.LogText is null ? s.Oid : LogText.Key(s.LogText)) == oid) _steps[i].Began.Add(time);
     }
 
     /// <summary>True if every step began within the time before now, or is still true if that counts.</summary>
@@ -86,6 +87,7 @@ public sealed class PatternEvaluator(PatternRuleDef rule)
 
     public static string DescribeStep(PatternStepDef s, IEnumerable<DeviceTypeDef> types)
     {
+        if (s.LogText is not null) return $"Log message \"{s.LogText}\"";
         if (s.Oid is not null) return TrapText.Describe(new(), s.Oid, new Dictionary<string, string>());
         if (s.Metric == ConfigValidator.ReachableMetric) return s.Value == 0 ? "Disconnected" : "Connected";
         var metric = types.SelectMany(t => t.Metrics).FirstOrDefault(m => m.Id == s.Metric);

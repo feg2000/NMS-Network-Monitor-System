@@ -60,8 +60,8 @@ try {
     $env:NMS_CLUSTER_KEY = 'load-test-only-' + [guid]::NewGuid().ToString('N')
     $env:NMS_ADMIN_PASSWORD = 'load-test-password'
     $env:NMS_CONFIG = $config
-    foreach ($n in @(@('load-a', 5090, 1172), @('load-b', 5091, 1173))) {
-        $env:NMS_NODE_ID = $n[0]; $env:NMS_URL = "http://127.0.0.1:$($n[1])"; $env:NMS_TRAP_PORT = $n[2]
+    foreach ($n in @(@('load-a', 5090, 1172, 1524), @('load-b', 5091, 1173, 1525))) {
+        $env:NMS_NODE_ID = $n[0]; $env:NMS_URL = "http://127.0.0.1:$($n[1])"; $env:NMS_TRAP_PORT = $n[2]; $env:NMS_LOG_PORT = $n[3]
         Start-Part $n[0] 'Server'
     }
     Write-Host 'Warming up for 90 seconds.'

@@ -273,7 +273,7 @@ public sealed class DevicePage : UserControl, ILive
         }
         foreach (var rule in _state.Config.TrapRules.Where(r => _state.Config.EditableTrapRules.Contains(r.Id) && DeviceRules.Matches(r.Match, d)))
         {
-            var text = Ui.Column(Ui.Text(rule.Name, 13, _state.SeverityBrush(rule.Severity ?? ""), bold: true), Ui.Text($"When the trap {rule.Oid} arrives"
+            var text = Ui.Column(Ui.Text(rule.Name, 13, _state.SeverityBrush(rule.Severity ?? ""), bold: true), Ui.Text((rule.LogText is null ? $"When the trap {rule.Oid} arrives" : $"When a log message contains \"{rule.LogText}\"")
                 + (rule.Times is { } times ? $" {times} times in {rule.WithinMinutes} min" : ""), 12, Palette.Muted));
             text.Spacing = 0;
             var line = new DockPanel();

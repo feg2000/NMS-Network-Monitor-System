@@ -169,6 +169,7 @@ public sealed class TopologyDiagram : DeviceDrawing
     private readonly WidgetDef _widget;
     private readonly Dictionary<string, Point> _places = [];
     private readonly HashSet<LinkDef> _tree = [];
+    private readonly Dictionary<LinkDef, (Point First, Point Second)> _curves = [];
     private readonly List<(string Port, Point At)> _ports = [];
     private string _drawnFor = "";
     private double _zoom = 1;
@@ -195,6 +196,7 @@ public sealed class TopologyDiagram : DeviceDrawing
         _drawnFor = stamp;
         _places.Clear();
         _tree.Clear();
+        _curves.Clear();
         _fitted = false;
 
         var neighbours = links.SelectMany(l => new[] { (At: l.From, Peer: l.To, Link: l), (At: l.To, Peer: l.From, Link: l) }).ToLookup(x => x.At);
@@ -222,6 +224,7 @@ public sealed class TopologyDiagram : DeviceDrawing
             Spread(root.Id, 0);
             next += 0.6;
         }
+        foreach (var link in links.Where(l => !_tree.Contains(l))) _curves[link] = Route(_places[link.From], _places[link.To]);
 
         double Spread(string id, int depth)
         {
@@ -236,6 +239,52 @@ public sealed class TopologyDiagram : DeviceDrawing
             _places[id] = new(x * StepX, depth * StepY);
             return x;
         }
+    }
+
+    /// <summary>
+    /// Control points of a curve for a second path. It stays clear of other devices and their names, because
+    /// a line that passes behind a device looks like a connection to it.
+    /// </summary>
+    private (Point First, Point Second) Route(Point a, Point b)
+    {
+        Vector across = b - a;
+        var length = Math.Max(1, across.Length);
+        var side = new Vector(-across.Y / length, across.X / length);
+        if (side.Y < 0) side = -side;
+        var area = new Rect(a, b).Normalize().Inflate(260);
+        var obstacles = _places.Values.Where(p => p != a && p != b && area.Contains(p))
+            .SelectMany(p => new Rect[] { new(p.X - 28, p.Y - 28, 56, 56), new(p.X - StepX / 2, p.Y + 22, StepX, 24) }).ToList();
+
+        (Point First, Point Second) best = default;
+        var fewest = int.MaxValue;
+        foreach (var bend in new double[] { 90, -90, 130, -130, 60, -60, 170, -170, 220, -220 })
+        {
+            var curve = (First: a + across * 0.1 + side * bend, Second: b - across * 0.1 + side * bend);
+            var hits = Enumerable.Range(1, 39).Count(i => obstacles.Any(o => o.Contains(On(a, curve, b, i / 40.0))));
+            if (_curves.Values.Any(c => Near(c.First, curve.First) || Near(c.First, curve.Second))) hits += 5;
+            if (hits >= fewest) continue;
+            (best, fewest) = (curve, hits);
+            if (hits == 0) break;
+        }
+        return best;
+
+        static bool Near(Point p, Point q) => Math.Abs(p.X - q.X) + Math.Abs(p.Y - q.Y) < 20;
+    }
+
+    private static Point On(Point a, (Point First, Point Second) curve, Point b, double t)
+    {
+        var u = 1 - t;
+        double At(double p, double q, double r, double s) => u * u * u * p + 3 * u * u * t * q + 3 * u * t * t * r + t * t * t * s;
+        return new(At(a.X, curve.First.X, curve.Second.X, b.X), At(a.Y, curve.First.Y, curve.Second.Y, b.Y));
+    }
+
+    private Point Screen(Point p) => new(p.X * _zoom + _pan.X, p.Y * _zoom + _pan.Y);
+
+    /// <summary>A point on the drawn line of a link, for tests.</summary>
+    public Point PointOn(LinkDef link, double t)
+    {
+        var (a, b) = (_places[link.From], _places[link.To]);
+        return Screen(_curves.TryGetValue(link, out var curve) ? On(a, curve, b, t) : a + (b - a) * t);
     }
 
     private void Fit()
@@ -262,11 +311,10 @@ public sealed class TopologyDiagram : DeviceDrawing
         c.FillRectangle(Brushes.Transparent, new(Bounds.Size));
         if (_places.Count == 0)
         {
-            c.DrawText(Text("No links are known yet. Open a switch and choose Discover.", 14, Palette.Muted), new(8, 8));
+            DrawStart(c);
             return;
         }
 
-        Point Screen(Point p) => new(p.X * _zoom + _pan.X, p.Y * _zoom + _pan.Y);
         var view = new Rect(Bounds.Size).Inflate(80);
         foreach (var link in State.Config.Links)
         {
@@ -274,15 +322,14 @@ public sealed class TopologyDiagram : DeviceDrawing
             var (a, b) = (Screen(from), Screen(to));
             if (!view.Intersects(new Rect(a, b).Normalize().Inflate(1))) continue;
             var pen = new Pen(State.LinkBrush(link), Math.Max(1, 2 * _zoom), _tree.Contains(link) ? null : DashStyle.Dash);
-            if (_tree.Contains(link)) c.DrawLine(pen, a, b);
+            if (!_curves.TryGetValue(link, out var bends)) c.DrawLine(pen, a, b);
             else
             {
-                // An arc keeps a ring's closing link from hiding behind the devices between its ends.
                 var curve = new StreamGeometry();
                 using (var g = curve.Open())
                 {
                     g.BeginFigure(a, false);
-                    g.QuadraticBezierTo(Bend(a, b), b);
+                    g.CubicBezierTo(Screen(bends.First), Screen(bends.Second), b);
                     g.EndFigure(false);
                 }
                 c.DrawGeometry(null, pen, curve);
@@ -293,17 +340,7 @@ public sealed class TopologyDiagram : DeviceDrawing
         foreach (var (id, place) in _places)
         {
             var p = Screen(place);
-            if (!view.Contains(p) || !State.Devices.TryGetValue(id, out var d)) continue;
-            var size = Math.Max(5, Icon * _zoom);
-            var area = new Rect(p.X - size / 2, p.Y - size / 2, size, size);
-            Targets.Add((area.Inflate(8 * _zoom), id));
-            c.DrawRectangle(Palette.Panel, new Pen(State.StatusBrush(d), Math.Max(1, 2 * _zoom)), new RoundedRect(area.Inflate(6 * _zoom), 6 * _zoom));
-            DrawIcon(c, d.Icon, area, State.StatusBrush(d));
-            if (_zoom < 0.45) continue;
-            var name = Text(d.Name, 12 * Math.Min(1, _zoom + 0.15), Palette.Text, StepX * _zoom);
-            var label = new Rect(p.X - name.Width / 2, area.Bottom + 9 * _zoom, name.Width, name.Height);
-            c.FillRectangle(Palette.Panel, label.Inflate(new Thickness(3, 0)));
-            c.DrawText(name, label.TopLeft);
+            if (view.Contains(p) && State.Devices.TryGetValue(id, out var d)) DrawDevice(c, d, p, _zoom);
         }
 
         // Labels come last, so that neither lines nor icons cover them.
@@ -317,10 +354,39 @@ public sealed class TopologyDiagram : DeviceDrawing
         DrawLegend(c);
     }
 
-    /// <summary>Bends below the devices or, for two directly above each other, sideways so a second cable stays visible.</summary>
-    private Point Bend(Point a, Point b) => Math.Abs(a.X - b.X) < 40 * _zoom
-        ? new((a.X + b.X) / 2 + 110 * _zoom, (a.Y + b.Y) / 2)
-        : new((a.X + b.X) / 2, Math.Max(a.Y, b.Y) + 70 * _zoom);
+    private void DrawDevice(DrawingContext c, DeviceStatus d, Point p, double zoom)
+    {
+        var size = Math.Max(5, Icon * zoom);
+        var area = new Rect(p.X - size / 2, p.Y - size / 2, size, size);
+        Targets.Add((area.Inflate(8 * zoom), d.Id));
+        c.DrawRectangle(Palette.Panel, new Pen(State.StatusBrush(d), Math.Max(1, 2 * zoom)), new RoundedRect(area.Inflate(6 * zoom), 6 * zoom));
+        DrawIcon(c, d.Icon, area, State.StatusBrush(d));
+        if (zoom < 0.45) return;
+        var name = Text(d.Name, 12 * Math.Min(1, zoom + 0.15), Palette.Text, StepX * zoom);
+        var label = new Rect(p.X - name.Width / 2, area.Bottom + 9 * zoom, name.Width, name.Height);
+        c.FillRectangle(Palette.Panel, label.Inflate(new Thickness(3, 0)));
+        c.DrawText(name, label.TopLeft);
+    }
+
+    /// <summary>What a new installation shows: the devices known so far, and what to do next.</summary>
+    private void DrawStart(DrawingContext c)
+    {
+        var devices = State.Matching(_widget.Match).ToList();
+        var text = Text(StartHint(devices.Count), 15, Palette.Text, Bounds.Width - 20);
+        var middle = Bounds.Center - Bounds.Position;
+        c.DrawText(text, new(middle.X - text.Width / 2, Math.Max(8, middle.Y - 90)));
+
+        var shown = devices.Take(Math.Max(1, (int)(Bounds.Width / (StepX + 20)))).ToList();
+        for (var i = 0; i < shown.Count; i++)
+            DrawDevice(c, shown[i], new(middle.X + (i - (shown.Count - 1) / 2.0) * (StepX + 20), middle.Y), 1);
+    }
+
+    private string StartHint(int devices) =>
+        State.Devices.Count == 0 ? State.Role < Role.Engineer ? "No devices yet." : "No devices yet. Open Devices and add your main switch."
+        : devices == 0 ? "No devices match."
+        : State.Role < Role.Engineer ? "No links are known yet. An engineer can find them with Discover on the page of a switch."
+        : devices == 1 ? "Only one device so far. Click it and choose Discover to find the rest."
+        : "No links are known yet. Click a switch and choose Discover to find how everything is connected.";
 
     private void AddPorts(LinkDef link, Point a, Point b)
     {
@@ -336,10 +402,7 @@ public sealed class TopologyDiagram : DeviceDrawing
                 var distance = (far.Y > near.Y ? 66 : 40) * _zoom;
                 return near + (far - near) * Math.Min(0.5, distance / Math.Max(1, Math.Abs(far.Y - near.Y)));
             }
-            const double t = 0.2;
-            var bend = Bend(a, b);
-            return new((1 - t) * (1 - t) * near.X + 2 * t * (1 - t) * bend.X + t * t * far.X,
-                (1 - t) * (1 - t) * near.Y + 2 * t * (1 - t) * bend.Y + t * t * far.Y);
+            return PointOn(link, atA ? 0.2 : 0.8);
         }
 
         if (link.FromPort.Length > 0) _ports.Add((link.FromPort, At(true)));

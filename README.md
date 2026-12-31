@@ -1,5 +1,7 @@
 # NMS - Network Monitor System
 
+[![Tests](https://github.com/feg2000/NMS-Network-Monitor-System/actions/workflows/tests.yml/badge.svg)](https://github.com/feg2000/NMS-Network-Monitor-System/actions/workflows/tests.yml)
+
 Monitoring for the network devices of any organisation: switches, routers, access points, servers, UPS units, printers,
 cameras and special equipment, even vehicles. It polls over SNMP and OpenMetrics, receives SNMP traps, discovers the
 network, raises alarms and shows everything in a desktop app.
@@ -22,7 +24,8 @@ not in this diagram, because they are reached by radio and not through a switch 
 - **Shows it live:** a network diagram with port names, dashboards, charts and maps that you define.
 - **Alarms without the noise:** an unplugged device or a failed switch is one alarm, not twenty.
 - **Your own alerts:** combine conditions on several devices, and test them on past data before you save them.
-- **Event history:** everything that happened on a device, searchable and exportable.
+- **Event history:** everything that happened on a device, with its traps and log messages (syslog), searchable and exportable.
+- **Accounts:** four roles, with passwords or your company sign-in (OpenID Connect, such as Microsoft Entra ID or Keycloak).
 - **Keeps running:** two or more servers share the work and take over from each other.
 - **Configurable:** device types, readings, alarms, pages and icons are plain YAML files or set in the app.
 
@@ -32,8 +35,12 @@ not in this diagram, because they are reached by radio and not through a switch 
 
 ## Try the demo
 
-Needs Windows and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Everything runs on your PC with
-simulated devices.
+Everything runs on your Windows PC with simulated devices.
+
+**Download:** get the `win-x64` file from [Releases](https://github.com/feg2000/NMS-Network-Monitor-System/releases), extract it, and start **Run office demo**, or
+**Run airport demo** for the vehicles.
+
+**Or build it yourself** with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
 
 ```powershell
 git clone https://github.com/feg2000/NMS-Network-Monitor-System.git
@@ -79,10 +86,15 @@ database server, set `NMS_TEST_DATABASE`.
 
 ## Not done yet
 
-- Single sign-on (OpenID Connect) and a screen for managing accounts
 - Installers and signed builds
+- A demo script for Linux
 - SNMP informs
 - Trying it with real equipment, a long soak test, and an independent security review. Do these before live use.
+
+## Contributing
+
+Feedback is welcome, above all from real devices: [open an issue](https://github.com/feg2000/NMS-Network-Monitor-System/issues/new/choose). To change something
+yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

@@ -8,12 +8,12 @@ using NetworkMonitor.Core.Configuration;
 namespace NetworkMonitor.Server.Storage;
 
 /// <summary>
-/// Collects events and stores them in the background. Repeated traps are combined, so a faulty
+/// Collects events and stores them in the background. Repeated traps and log messages are combined, so a faulty
 /// device that sends thousands cannot fill the database.
 /// </summary>
 public sealed class EventLog(NpgsqlDataSource db, ILogger<EventLog> log)
 {
-    private const int BatchSize = 500, MaxDifferentTraps = 100, MaxSenders = 1000, MaxVariables = 30, MaxText = 500;
+    private const int BatchSize = 500, MaxDifferentTraps = 100, MaxSenders = 1000, MaxVariables = 30, MaxText = 500, MaxLogCopies = 100_000;
     private static readonly TimeSpan TrapWindow = TimeSpan.FromMinutes(1), SenderWindow = TimeSpan.FromHours(1), CopyWindow = TimeSpan.FromSeconds(10);
 
     private sealed record Entry(Guid Id, EventItem Item);
@@ -32,6 +32,14 @@ public sealed class EventLog(NpgsqlDataSource db, ILogger<EventLog> log)
     private readonly Dictionary<string, int> _different = [];
     private readonly Dictionary<string, DateTimeOffset> _copies = [];
 
+    private sealed class Copies
+    {
+        public readonly Dictionary<string, int> Received = [];
+        public int Handled;
+        public DateTimeOffset Last;
+    }
+    private readonly Dictionary<string, Copies> _logCopies = [];
+
     public void Add(EventItem item) => _queue.Writer.TryWrite(new(Guid.CreateVersion7(), item));
 
     /// <summary>
@@ -43,8 +51,37 @@ public sealed class EventLog(NpgsqlDataSource db, ILogger<EventLog> log)
         lock (_lock) return _copies.TryAdd($"{device}|{stamp}|{TrapText.Fingerprint(oid, variables)}", now);
     }
 
+    /// <summary>
+    /// The same for log messages, which have no number of their own. A device may really send the same line twice, so
+    /// a message is new when one server has received it more often than it was handled.
+    /// </summary>
+    public bool IsNewLog(string device, string raw, string via, DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            var key = $"{device}|{raw}";
+            if (!_logCopies.TryGetValue(key, out var copies))
+            {
+                if (_logCopies.Count >= MaxLogCopies) return true;
+                _logCopies[key] = copies = new();
+            }
+            copies.Last = now;
+            var received = copies.Received[via] = copies.Received.GetValueOrDefault(via) + 1;
+            if (received <= copies.Handled) return false;
+            copies.Handled = received;
+            return true;
+        }
+    }
+
+    public void AddLog(string device, int level, int facility, string program, string text, int limit, DateTimeOffset now) =>
+        Combine($"log|{device}", device, EventKind.Log, text, TrapWindow, now, limit, "Many more log messages", () => new()
+        {
+            Time = now, Device = device, Kind = EventKind.Log, Source = program, Value = level, Text = text,
+            Detail = new() { ["Level"] = LogText.Levels[level], ["Facility"] = $"{facility}" },
+        });
+
     public void AddTrap(NmsConfig config, string device, string oid, IReadOnlyDictionary<string, string> variables, DateTimeOffset now) =>
-        Combine(device, TrapText.Fingerprint(oid, variables), TrapWindow, now, MaxDifferentTraps, "Many different traps", () => new()
+        Combine(device, device, EventKind.Trap, TrapText.Fingerprint(oid, variables), TrapWindow, now, MaxDifferentTraps, "Many different traps", () => new()
         {
             Time = now, Device = device, Kind = EventKind.Trap, Source = oid, Instance = TrapText.Interface(variables),
             Text = TrapText.Describe(config, oid, variables),
@@ -52,11 +89,11 @@ public sealed class EventLog(NpgsqlDataSource db, ILogger<EventLog> log)
         });
 
     /// <summary>One line an hour for each sender is enough to notice a wrong setting.</summary>
-    public void AddRejected(string address, string reason, DateTimeOffset now) =>
-        Combine("", $"{address}|{reason}", SenderWindow, now, MaxSenders, "Ignored traps from many other addresses",
-            () => new() { Time = now, Kind = EventKind.Trap, Text = $"Ignored a trap from {address}: {reason}" });
+    public void AddRejected(EventKind kind, string what, string address, string reason, DateTimeOffset now) =>
+        Combine($"{kind}", "", kind, $"{address}|{reason}", SenderWindow, now, MaxSenders, $"Ignored {what} from many other addresses",
+            () => new() { Time = now, Kind = kind, Text = $"Ignored {what} from {address}: {reason}" });
 
-    private void Combine(string owner, string key, TimeSpan window, DateTimeOffset now, int limit, string overflow, Func<EventItem> create)
+    private void Combine(string owner, string device, EventKind kind, string key, TimeSpan window, DateTimeOffset now, int limit, string overflow, Func<EventItem> create)
     {
         lock (_lock)
         {
@@ -64,7 +101,7 @@ public sealed class EventLog(NpgsqlDataSource db, ILogger<EventLog> log)
             {
                 key = "";
                 _repeats.TryGetValue((owner, key), out repeat);
-                create = () => new() { Time = now, Device = owner, Kind = EventKind.Trap, Text = overflow };
+                create = () => new() { Time = now, Device = device, Kind = kind, Text = overflow };
             }
             if (repeat is not null)
             {
@@ -91,6 +128,7 @@ public sealed class EventLog(NpgsqlDataSource db, ILogger<EventLog> log)
                 if (r.Count > 1) _queue.Writer.TryWrite(r.First with { Item = r.First.Item with { Count = r.Count, LastTime = r.Last } });
             }
             foreach (var old in _copies.Where(c => now - c.Value > CopyWindow).Select(c => c.Key).ToList()) _copies.Remove(old);
+            foreach (var old in _logCopies.Where(c => now - c.Value.Last > CopyWindow).Select(c => c.Key).ToList()) _logCopies.Remove(old);
         }
     }
 
@@ -156,11 +194,13 @@ public sealed class EventLog(NpgsqlDataSource db, ILogger<EventLog> log)
 public sealed class EventStore(NpgsqlDataSource db)
 {
     // Sign-ins are left out: they are for administrators, not for everyone who may see devices.
-    private const string Changes = """
+    private const string Name = "coalesce(nullif(detail->>'name', ''), target)";
+    private const string Changes = $"""
         case action when 'device-settings' then 'Settings changed' when 'add-device' then 'Device added' when 'remove-device' then 'Device removed'
-            when 'approve-device' then 'Device approved' when 'alert-rule' then 'Alert saved: ' || target when 'remove-alert-rule' then 'Alert deleted: ' || target
-            when 'trap-rule' then 'Trap alert saved: ' || target when 'remove-trap-rule' then 'Trap alert deleted: ' || target
-            when 'pattern-rule' then 'Combined alert saved: ' || target when 'remove-pattern-rule' then 'Combined alert deleted: ' || target
+            when 'approve-device' then 'Device approved'
+            when 'alert-rule' then 'Alert saved: ' || {Name} when 'trap-rule' then 'Alert saved: ' || {Name} when 'pattern-rule' then 'Alert saved: ' || {Name}
+            when 'remove-alert-rule' then 'Alert deleted: ' || {Name} when 'remove-trap-rule' then 'Alert deleted: ' || {Name}
+            when 'remove-pattern-rule' then 'Alert deleted: ' || {Name}
             when 'start-discovery' then 'Discovery started' when 'discovery' then 'Discovery updated the network' end
         """;
     private const string DeviceActions = "'device-settings', 'add-device', 'remove-device', 'approve-device', 'start-discovery', 'discovery'";
@@ -179,7 +219,7 @@ public sealed class EventStore(NpgsqlDataSource db)
                 $"case when action in ({DeviceActions}) then target else '' end"),
         ];
 
-        EventKind[] stored = [EventKind.State, EventKind.Connection, EventKind.Trap];
+        EventKind[] stored = [EventKind.State, EventKind.Connection, EventKind.Trap, EventKind.Log];
         var parts = new List<string>();
         foreach (var s in sources)
         {
@@ -224,11 +264,12 @@ public sealed class EventStore(NpgsqlDataSource db)
         return new(more ? items[..q.Limit] : items, more);
     }
 
-    public async Task<int> DropExpiredAsync(double days, CancellationToken ct)
+    public async Task<int> DropExpiredAsync(double days, double logDays, CancellationToken ct)
     {
-        await using var command = db.CreateCommand("delete from events where time < now() - $1");
+        await using var command = db.CreateCommand("delete from events where time < now() - $1 or kind = 'Log' and time < now() - $2");
         command.CommandTimeout = 300;
         command.Parameters.Add(new() { Value = TimeSpan.FromDays(days) });
+        command.Parameters.Add(new() { Value = TimeSpan.FromDays(logDays) });
         return await command.ExecuteNonQueryAsync(ct);
     }
 }
@@ -296,11 +337,19 @@ public sealed class AlertTester(NpgsqlDataSource db)
         var traps = new List<TrapSeen>();
         await using var command = db.CreateCommand("""
             select id, device, source, time, last_time from events
-            where kind = 'Trap' and device = any($1) and source = any($2) and time >= $3 order by time limit 100000
+            where kind = 'Trap' and device = any($1) and source = any($2) and time >= $3
+            union all
+            select e.id, e.device, 'log:' || s.text, e.time, e.last_time from events e join unnest($4::text[], $5::text[]) s (device, text)
+                on e.device = s.device and strpos(lower(e.text), lower(s.text)) > 0
+            where e.kind = 'Log' and e.time >= $3
+            order by 4 limit 100000
             """);
         command.Parameters.Add(new() { Value = devices.ToArray() });
         command.Parameters.Add(new() { Value = rule.Steps.Select(s => s.Oid).OfType<string>().Distinct().ToArray() });
         command.Parameters.Add(new() { Value = from.ToUniversalTime() });
+        var logs = rule.Steps.Where(s => s.LogText is not null).Select(s => (s.Device, Text: s.LogText!)).Distinct().ToList();
+        command.Parameters.Add(new() { Value = logs.Select(l => l.Device).ToArray() });
+        command.Parameters.Add(new() { Value = logs.Select(l => l.Text).ToArray() });
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
