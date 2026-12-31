@@ -11,6 +11,11 @@ It only monitors. It has no function that changes a device.
 *The airport sample: vehicles move along the map while their stations, radios and UPS units are monitored. It is the same
 program as below, adapted by configuration alone.*
 
+![The network behind it, with one link down](docs/images/airport-network.png)
+
+*The network of the same sample, found by Discover. The red link is a radio that was just disconnected. The vehicles are
+not in this diagram, because they are reached by radio and not through a switch port.*
+
 ## What it does
 
 - **Finds your network:** start from one switch and it follows the links, on request, on a schedule or when a port comes up.

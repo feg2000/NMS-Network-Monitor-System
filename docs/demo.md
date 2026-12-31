@@ -54,6 +54,10 @@ database, so the two demos do not mix. Close one before starting the other.
 
 ![System map with four vehicles](images/airport-map.png)
 
+**Network** is empty at first. Open **Devices > Station 1 switch** and choose **Discover** to fill it:
+
+![Network of the airport with one link down](images/airport-network.png)
+
 ## See one server take over from the other
 
 The demo runs two servers. The script prints a `Stop-Process` command that stops the first one. Within about ten
