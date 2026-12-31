@@ -83,3 +83,7 @@ database server, set `NMS_TEST_DATABASE`.
 - Installers and signed builds
 - SNMP informs
 - Trying it with real equipment, a long soak test, and an independent security review. Do these before live use.
+
+## License
+
+[MIT](LICENSE). The packages it uses have their own licenses.
