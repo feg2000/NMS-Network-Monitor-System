@@ -41,8 +41,8 @@ cd NMS-Network-Monitor-System
 bash tools/run-demo.sh
 ```
 
-Start it as an ordinary user, not as root. It needs `curl`, `unzip` and `xz`, and says so if one is missing. The app also
-needs ICU, fontconfig and the usual X11 libraries, which a Linux desktop normally has. On Wayland it uses XWayland.
+Start it as an ordinary user, not as root. It needs `curl`, `unzip` and `xz`, and says so if one is missing. The servers
+need `ping` for devices that do not answer SNMP. The app also needs ICU, fontconfig and the usual X11 libraries, which a Linux desktop normally has. On Wayland it uses XWayland.
 
 ## Sign in
 
