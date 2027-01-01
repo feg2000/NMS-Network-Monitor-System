@@ -29,6 +29,7 @@ public interface INmsClient
     Task<UiConfig> GetConfigAsync();
     Task<List<HistorySeriesView>> GetHistoryAsync(string metric, IEnumerable<string> devices, double minutes);
     Task AcknowledgeAsync(Guid alarm);
+    Task AcknowledgeAsync(List<Guid> alarms);
     Task<DeviceSettings> GetSettingsAsync(string device);
     Task SaveSettingsAsync(string device, DeviceOverride values);
     Task AddDeviceAsync(DeviceDef device);
@@ -155,6 +156,7 @@ public sealed class NmsClient : INmsClient
     public Task<List<HistorySeriesView>> GetHistoryAsync(string metric, IEnumerable<string> devices, double minutes) =>
         Get<List<HistorySeriesView>>(FormattableString.Invariant(
             $"api/history?metric={Uri.EscapeDataString(metric)}&minutes={minutes}&devices={Uri.EscapeDataString(string.Join(',', devices))}"));
+    public Task AcknowledgeAsync(List<Guid> alarms) => Do(HttpMethod.Post, "api/alarms/acknowledge", new AcknowledgeRequest(alarms));
     public Task AcknowledgeAsync(Guid alarm) => Do(HttpMethod.Post, $"api/alarms/{alarm}/acknowledge");
     public Task<DeviceSettings> GetSettingsAsync(string device) => Get<DeviceSettings>($"api/devices/{Uri.EscapeDataString(device)}/settings");
     public Task SaveSettingsAsync(string device, DeviceOverride values) => Do(HttpMethod.Put, $"api/devices/{Uri.EscapeDataString(device)}/settings", values);

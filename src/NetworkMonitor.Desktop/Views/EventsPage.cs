@@ -143,7 +143,7 @@ public sealed class EventsPage : UserControl
 
     private static (string Name, IBrush Color) Kind(EventKind kind) => kind switch
     {
-        EventKind.AlarmRaised => ("Alarm", Palette.Down), EventKind.AlarmCleared => ("Cleared", Palette.Ok),
+        EventKind.AlarmRaised => ("Alarm", Palette.Down), EventKind.AlarmCleared => ("Recovered", Palette.Ok),
         EventKind.AlarmAcknowledged => ("Acknowledged", Palette.Accent), EventKind.Trap => ("Trap", Palette.Series[4]),
         EventKind.Connection => ("Connection", Palette.Series[1]), EventKind.State => ("State", Palette.Series[0]), _ => ("Settings", Palette.Muted),
     };

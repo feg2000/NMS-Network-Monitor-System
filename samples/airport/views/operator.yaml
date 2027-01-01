@@ -13,7 +13,7 @@ views:
         columnSpan: 4
         rowSpan: 3
       - { title: Network, type: topology, columnSpan: 4, rowSpan: 3 }   # click an icon for its settings
-      - { title: Active alarms, type: alarmList, columnSpan: 4 }
+      - { title: Alarms, type: alarmList, columnSpan: 4 }
 
   - id: map
     name: System map

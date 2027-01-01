@@ -33,6 +33,8 @@ public class DesktopTests
         public DiscoveryStatus Found { get; set; } = new();
         public Task<List<HistorySeriesView>> GetHistoryAsync(string metric, IEnumerable<string> devices, double minutes) => Task.FromResult<List<HistorySeriesView>>([]);
         public Task AcknowledgeAsync(Guid alarm) => Task.CompletedTask;
+        public List<Guid> Acknowledged { get; } = [];
+        public Task AcknowledgeAsync(List<Guid> alarms) { Acknowledged.AddRange(alarms); return Task.CompletedTask; }
         public Task<DeviceSettings> GetSettingsAsync(string device) => Task.FromResult(new DeviceSettings(new() { Name = device, Type = "vehicle", Enabled = true }, true));
         public Task SaveSettingsAsync(string device, DeviceOverride values) => Task.CompletedTask;
         public Task AddDeviceAsync(DeviceDef device) => Task.CompletedTask;
@@ -425,6 +427,33 @@ public class DesktopTests
             var at = diagram.CenterOf(d)!.Value;
             Assert.DoesNotContain(diagram.PortLabels.TakeLast(6), p => Math.Abs(p.At.X - at.X) < 30 && p.At.Y - at.Y is > 20 and < 45);
         });
+        window.Close();
+    });
+
+    [Fact]
+    public Task RecoveredAlarmsAreKeptApartAndCanBeAcknowledgedTogether() => Run((_, _, _) =>
+    {
+        var client = new FakeClient(new() { Version = "1", SystemName = "", Severities = [new() { Id = "critical", Name = "Critical", Rank = 4, Color = "#D32F2F" }] });
+        var state = new AppState(client, Role.Operator);
+        state.SetConfig(client.GetConfigAsync().Result);
+        var now = DateTimeOffset.UtcNow;
+        Alarm New(string text, int minutes, int? length = null, int times = 1) => new()
+        {
+            Key = text, Rule = "r", Device = "d", Severity = "critical", Message = text, RaisedAt = now.AddMinutes(-minutes), ClearedAt = length is { } s ? now.AddMinutes(-minutes).AddSeconds(s) : null,
+            Times = times, FirstAt = times > 1 ? now.AddMinutes(-minutes * times) : null,
+        };
+        Alarm active = New("still broken", 50), once = New("short problem", 20, 45), often = New("keeps coming back", 10, 130, 6);
+        state.Apply(new() { Node = "n", ConfigVersion = "1", Full = true, Devices = [], Alarms = [once, active, often] });
+        var window = new Window { Width = 1200, Height = 800, Content = new AlarmList(state, new(), compact: false) };
+        window.Show();
+        Draw(window);
+
+        double Y(string text) => window.GetVisualDescendants().OfType<TextBlock>().First(t => (t.Inlines is { Count: > 0 } runs ? string.Concat(runs.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text)) : t.Text)?.Contains(text) == true).TranslatePoint(default, window)!.Value.Y;
+        Assert.True(Y("Active now (1)") < Y("still broken") && Y("still broken") < Y("Recovered, not yet acknowledged (2)") && Y("Recovered, not yet acknowledged (2)") < Y("short problem"));
+        Assert.Equal(Y("after 45 s"), Y("short problem") + 20, 15.0);
+        Assert.Equal(Y("Happened 6 times since"), Y("keeps coming back") + 20, 15.0);
+        Press(window, "Acknowledge all recovered");
+        Assert.Equal(new[] { once.Id, often.Id }.Order(), client.Acknowledged.Order());
         window.Close();
     });
 
