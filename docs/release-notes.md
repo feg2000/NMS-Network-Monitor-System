@@ -19,6 +19,7 @@ installation, but internet access the first time, for a portable PostgreSQL. Win
 unknown, because the programs are not signed: choose *More info*, then *Run anyway*. Compare the file with
 `SHA256SUMS.txt` if you want to be sure that it is the one built here.
 
-**Linux:** the `linux-x64` file has the server and the app. There is no demo script for Linux yet.
+**Linux:** extract the `linux-x64` file and run `bash tools/run-demo.sh` in the folder. This also needs internet access the
+first time.
 
 To use it for real, see the [installation guide](https://github.com/feg2000/NMS-Network-Monitor-System/blob/main/docs/installation.md).
