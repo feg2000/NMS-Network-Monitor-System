@@ -169,6 +169,9 @@ public sealed record UserInfo(string Name, Role Role, bool Disabled, bool Compan
 
 public sealed record DeviceSettings(DeviceOverride Values, bool FromFile);
 public sealed record DiscoveryRequest(string Device);
+
+/// <summary>A network that discovery may contact, such as 192.168.1.0/24.</summary>
+public sealed record AllowedNetwork(string Network);
 public sealed record FoundDevice(string Key, string Name, string? Address, string? Description, string Icon,
     bool AnswersSnmp, string? ExistingId, string? Note);
 public sealed record DiscoveryStatus
@@ -223,6 +226,10 @@ public sealed record UiConfig
     public List<PatternRuleDef> PatternRules { get; init; } = [];
     public List<string> EditablePatternRules { get; init; } = [];
     public List<ChannelInfo> Channels { get; init; } = [];
+
+    /// <summary>Networks that discovery may contact, and those of them that were allowed in the app.</summary>
+    public List<string> AllowedNetworks { get; init; } = [];
+    public List<string> RemovableNetworks { get; init; } = [];
 }
 
 public sealed record HistoryPoint(DateTimeOffset Time, double Value);

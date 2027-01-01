@@ -50,6 +50,8 @@ public sealed class ActiveConfig(NmsConfig config, ManagedState managed, string 
         EditableTrapRules = [.. managed.TrapRules.Keys],
         PatternRules = config.PatternRules,
         EditablePatternRules = [.. managed.PatternRules.Keys],
+        AllowedNetworks = System.Discovery.AllowedNetworks,
+        RemovableNetworks = [.. managed.AllowedNetworks.Keys],
         Channels = [.. config.NotificationChannels.Select(c => new ChannelInfo(c.Id, c.Name, c.Type))],
     };
 }
@@ -61,7 +63,7 @@ public sealed record Actor(string Name, string Address);
 public sealed class ConfigStore(NpgsqlDataSource db, ServerOptions options, ILogger<ConfigStore> log)
 {
     public const string Topic = "nms_config";
-    public const string DeviceSettingsKind = "device-settings", DeviceKind = "device", AlertRuleKind = "alert-rule", TrapRuleKind = "trap-rule", PatternRuleKind = "pattern-rule", LinkKind = "link";
+    public const string DeviceSettingsKind = "device-settings", DeviceKind = "device", AlertRuleKind = "alert-rule", TrapRuleKind = "trap-rule", PatternRuleKind = "pattern-rule", LinkKind = "link", NetworkKind = "allowed-network";
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private volatile ActiveConfig? _current;
@@ -146,6 +148,7 @@ public sealed class ConfigStore(NpgsqlDataSource db, ServerOptions options, ILog
             case TrapRuleKind: Set(m.TrapRules); break;
             case PatternRuleKind: Set(m.PatternRules); break;
             case LinkKind: Set(m.Links); break;
+            case NetworkKind: Set(m.AllowedNetworks); break;
         }
     }
 

@@ -2,7 +2,7 @@
 
 [`config`](../config) is a starting point for any organisation. It has common device types and alarm rules, and no devices. To begin:
 
-1. Put your SNMP login under `credentials`, and your networks under `discovery.allowedNetworks`, in `system.yaml`.
+1. Put your SNMP login under `credentials` in `system.yaml`.
 2. In the app, add your main switch or router and choose **Discover**.
 
 All YAML files in the folder are read together, so split them any way you like. Changes apply within seconds. If a file
@@ -99,7 +99,15 @@ the polling interval.
 ## Discovery
 
 Discovery reads the LLDP, CDP, MAC and ARP tables of each device and follows the links. It never sweeps address
-ranges, and only contacts addresses inside `system.discovery.allowedNetworks`. It runs:
+ranges, and only contacts addresses inside the allowed networks.
+
+The standard files allow all private addresses (`10.x`, `172.16.x` to `172.31.x` and `192.168.x`). For a device in another
+network, the app asks when you choose **Discover**, and also after it has found devices it may not contact. Only an
+administrator can allow a network, because Discover tries your SNMP login on the devices there. The answer is saved for
+all servers and can be removed on the same page. To allow less, change `system.discovery.allowedNetworks` in the files.
+The list does not limit devices that you add yourself.
+
+Discovery runs:
 
 - **When you choose Discover** on a device. The first one also tells the schedule where to start.
 - **On a schedule:** `schedule.every` can be `off`, `hourly`, `daily`, `weekly`, or a time such as `30m`, `6h` or `2d`.
@@ -117,7 +125,8 @@ server needs permission to use ping (`net.ipv4.ping_group_range` or `CAP_NET_RAW
 
 In the network diagram, a link is green when it is up, red when the device or port at either end is down, and grey when
 its state is unknown. The labels are port names; set `showPorts: false` on a `topology` widget to hide them. A dashed
-link closes a loop, so it is a second path. The app does not know which path the switches are currently using.
+link closes a loop, so it is a second path. The app does not know which path the switches are currently using. Devices
+without a known cable are in a row below the network.
 
 ## Size
 

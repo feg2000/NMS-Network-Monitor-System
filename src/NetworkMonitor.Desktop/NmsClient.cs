@@ -46,6 +46,8 @@ public interface INmsClient
     Task StartDiscoveryAsync(string device);
     Task<DiscoveryStatus> GetDiscoveryAsync();
     Task AddDiscoveredAsync(List<string> keys);
+    Task AllowNetworkAsync(string network);
+    Task RemoveNetworkAsync(string network);
     Task<List<UserInfo>> GetUsersAsync();
     Task SaveUserAsync(string name, UserRequest user);
     Task DeleteUserAsync(string name);
@@ -176,6 +178,8 @@ public sealed class NmsClient : INmsClient
         _discoveryServer = Server;
     }
 
+    public Task AllowNetworkAsync(string network) => Do(HttpMethod.Post, "api/discovery/networks", new AllowedNetwork(network));
+    public Task RemoveNetworkAsync(string network) => Do(HttpMethod.Delete, $"api/discovery/networks?network={Uri.EscapeDataString(network)}");
     public Task<DiscoveryStatus> GetDiscoveryAsync() => Get<DiscoveryStatus>("api/discovery", _discoveryServer);
     public Task AddDiscoveredAsync(List<string> keys) => Do(HttpMethod.Post, "api/discovery/add", keys, _discoveryServer);
 

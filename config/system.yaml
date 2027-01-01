@@ -32,7 +32,7 @@ system:
     keepClearedUntilAcknowledged: true
     notifyDelaySeconds: 20       # time to recognise the cause and combine alarms before anything is sent
   discovery:
-    allowedNetworks: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]   # nothing else is ever contacted
+    allowedNetworks: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]   # Discover contacts nothing else. Administrators can allow more in the app.
     maxDepth: 10
     maxDevices: 500
     maxConcurrent: 8

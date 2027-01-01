@@ -162,7 +162,7 @@ public sealed class DeviceOverview : DeviceDrawing
     }
 }
 
-/// <summary>Draws devices and their links as a tree from the root switch, with extra links dashed.</summary>
+/// <summary>Draws devices and their links as a tree from the root switch, with extra links dashed. Devices without links are below it.</summary>
 public sealed class TopologyDiagram : DeviceDrawing
 {
     private const double StepX = 120, StepY = 150, Icon = 34, LegendHeight = 28;
@@ -172,6 +172,7 @@ public sealed class TopologyDiagram : DeviceDrawing
     private readonly Dictionary<LinkDef, (Point First, Point Second)> _curves = [];
     private readonly List<(string Port, Point At)> _ports = [];
     private string _drawnFor = "";
+    private double? _looseTop;
     private double _zoom = 1;
     private Vector _pan;
     private Point? _press;
@@ -198,6 +199,7 @@ public sealed class TopologyDiagram : DeviceDrawing
         _tree.Clear();
         _curves.Clear();
         _fitted = false;
+        _looseTop = null;
 
         var neighbours = links.SelectMany(l => new[] { (At: l.From, Peer: l.To, Link: l), (At: l.To, Peer: l.From, Link: l) }).ToLookup(x => x.At);
         var children = new Dictionary<string, List<string>>();
@@ -225,6 +227,7 @@ public sealed class TopologyDiagram : DeviceDrawing
             next += 0.6;
         }
         foreach (var link in links.Where(l => !_tree.Contains(l))) _curves[link] = Route(_places[link.From], _places[link.To]);
+        if (links.Count > 0) PlaceLoose([.. devices.Values.Where(d => !_places.ContainsKey(d.Id)).OrderBy(d => d.Name, StringComparer.CurrentCulture)]);
 
         double Spread(string id, int depth)
         {
@@ -239,6 +242,18 @@ public sealed class TopologyDiagram : DeviceDrawing
             _places[id] = new(x * StepX, depth * StepY);
             return x;
         }
+    }
+
+    /// <summary>A device must not vanish only because nobody knows where its cable goes.</summary>
+    private void PlaceLoose(List<DeviceStatus> devices)
+    {
+        if (devices.Count == 0) return;
+        var (left, right) = (_places.Values.Min(p => p.X), _places.Values.Max(p => p.X));
+        var top = _places.Values.Max(p => p.Y) + StepY;
+        var columns = Math.Max((int)((right - left) / StepX) + 1, (int)Math.Ceiling(Math.Sqrt(devices.Count * 2)));
+        var start = Math.Max(0, (left + right - (Math.Min(columns, devices.Count) - 1) * StepX) / 2);
+        _looseTop = top;
+        for (var i = 0; i < devices.Count; i++) _places[devices[i].Id] = new(start + i % columns * StepX, top + i / columns * StepY * 0.75);
     }
 
     /// <summary>
@@ -334,9 +349,18 @@ public sealed class TopologyDiagram : DeviceDrawing
                 }
                 c.DrawGeometry(null, pen, curve);
             }
-            AddPorts(link, a, b);
         }
 
+        // Labels of second paths can move along their curve, so they come last and make room for the others.
+        foreach (var link in State.Config.Links.Where(l => _places.ContainsKey(l.From) && _places.ContainsKey(l.To)).OrderBy(l => _curves.ContainsKey(l)))
+            AddPorts(link, Screen(_places[link.From]), Screen(_places[link.To]));
+
+        if (_looseTop is { } loose)
+        {
+            var line = Screen(new(0, loose - 62)).Y;
+            c.DrawLine(new Pen(Palette.Line, 1), new(12, line), new(Bounds.Width - 12, line));
+            c.DrawText(Text("Not connected to a known switch", 12, Palette.Muted), new(12, line + 4));
+        }
         foreach (var (id, place) in _places)
         {
             var p = Screen(place);
@@ -402,7 +426,13 @@ public sealed class TopologyDiagram : DeviceDrawing
                 var distance = (far.Y > near.Y ? 66 : 40) * _zoom;
                 return near + (far - near) * Math.Min(0.5, distance / Math.Max(1, Math.Abs(far.Y - near.Y)));
             }
-            return PointOn(link, atA ? 0.2 : 0.8);
+
+            // The first place that covers neither the name of the device nor another label.
+            var device = Screen(_places[atA ? link.From : link.To]);
+            var name = new Rect(device.X - 80 * _zoom, device.Y + 10 * _zoom, 160 * _zoom, 50 * _zoom);
+            return new[] { 0.2, 0.25, 0.3, 0.35, 0.4, 0.45 }.Select(t => PointOn(link, atA ? t : 1 - t)).Cast<Point?>()
+                    .FirstOrDefault(p => !name.Contains(p!.Value) && !_ports.Any(o => Math.Abs(o.At.X - p.Value.X) < 36 * _zoom && Math.Abs(o.At.Y - p.Value.Y) < 20 * _zoom))
+                ?? PointOn(link, atA ? 0.45 : 0.55);
         }
 
         if (link.FromPort.Length > 0) _ports.Add((link.FromPort, At(true)));

@@ -2,8 +2,10 @@ using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using NetworkMonitor.Core;
 using NetworkMonitor.Core.Configuration;
+using NetworkMonitor.Core.Discovery;
 using NetworkMonitor.Desktop.Controls;
 
 namespace NetworkMonitor.Desktop.Views;
@@ -18,7 +20,7 @@ public sealed class DevicePage : UserControl, ILive
     private readonly TextBlock _name = Ui.Text("", 22, bold: true), _status = Ui.Text("", 14), _identity = Ui.Text("", 12, Palette.Muted);
     private readonly TextBlock _message = Ui.Text("", 13, Palette.Accent);
     private readonly StackPanel _readings = new() { Spacing = 2 }, _rules = new() { Spacing = 6 }, _discovery = new() { Spacing = 6 };
-    private readonly ContentControl _chart = new();
+    private readonly ContentControl _chart = new(), _allow = new();
     private readonly Dictionary<(string, string), TextBlock> _values = [];
     private readonly Border _approval;
     private static readonly (string Name, double Minutes)[] Ranges =
@@ -327,15 +329,90 @@ public sealed class DevicePage : UserControl, ILive
         }
         _discovery.Children.AddRange([
             Ui.Text("Follows the links from this device to every device behind it. It only reads, and only contacts the allowed networks.", 12, Palette.Muted),
-            Ui.Button("Discover", async () => await AppState.Try(async () =>
+            Ui.Button("Discover", () =>
             {
-                await _state.Client.StartDiscoveryAsync(_id);
-                await FollowDiscovery();
-            }, Report), primary: true),
+                if (Device is { } d && System.Net.IPAddress.TryParse(d.Address, out _) && !MayContact(d.Address)) AskToAllow(d.Address);
+                else _ = AppState.Try(StartDiscovery, Report);
+            }, primary: true),
+            _allow,
         ]);
+        _allow.Content = null;
+        ShowNetworks();
         var automatic = Ui.Column();
         _discovery.Children.Add(automatic);
         _ = AppState.Try(async () => ShowAutomatic(automatic, await _state.Client.GetDiscoveryAsync()), _ => { });
+    }
+
+    private bool MayContact(string address) => NetworkRanges.Contains(_state.Config.AllowedNetworks, address);
+
+    private async Task StartDiscovery()
+    {
+        await _state.Client.StartDiscoveryAsync(_id);
+        await FollowDiscovery();
+    }
+
+    /// <summary>Saves the networks for all servers, and then starts again.</summary>
+    private async Task AllowAndDiscover(IReadOnlyCollection<string> networks)
+    {
+        foreach (var network in networks) await _state.Client.AllowNetworkAsync(network);
+        _state.SetConfig(await _state.Client.GetConfigAsync());
+        BuildDiscovery();
+        await StartDiscovery();
+    }
+
+    private void AskToAllow(string address)
+    {
+        var form = Ui.Column(Ui.Text($"Discover may not contact {address} yet, because its network is not in the list of allowed networks.", 13));
+        if (_state.Role < Role.Admin) form.Children.Add(Ui.Text("An administrator can allow it here.", 13));
+        else
+        {
+            var network = new TextBox { Text = NetworkRanges.Suggest(address) };
+            var problem = Ui.Text("", 13, Palette.Down);
+            form.Children.AddRange([
+                Ui.Field("Network to allow", network, $"/24 means every address that starts with {address[..address.LastIndexOf('.')]}. Discover contacts only devices that others report, and tries your SNMP login on them."),
+                Ui.Text("This is an address on the internet. Allow it only if it belongs to you.", 13, Palette.Series[1]),
+                Ui.Row(Ui.Button("Allow and discover", () =>
+                {
+                    problem.Text = NetworkRanges.Problem(network.Text) ?? (NetworkRanges.Contains([network.Text!], address) ? "" : $"{address} is not in this network.");
+                    if (problem.Text.Length == 0) _ = AppState.Try(() => AllowAndDiscover([network.Text!]), text => problem.Text = text);
+                }, primary: true), Ui.Button("Cancel", () => _allow.Content = null)), problem,
+            ]);
+            form.Children[2].IsVisible = !NetworkRanges.IsPrivate(address);
+        }
+        _allow.Content = new Border { Background = Palette.PanelLight, CornerRadius = new(5), Padding = new(12), Child = form };
+        Dispatcher.UIThread.Post(() => form.BringIntoView(), DispatcherPriority.Background);
+    }
+
+    /// <summary>Offers the networks of devices that were found but not contacted.</summary>
+    private void ShowOutside(IEnumerable<FoundDevice> devices)
+    {
+        var outside = devices.Where(d => d.Address is not null && !MayContact(d.Address)).GroupBy(d => NetworkRanges.Suggest(d.Address!)).OrderByDescending(g => g.Count()).ToList();
+        if (outside.Count == 0) return;
+        _discovery.Children.Add(Ui.Text("Some of these devices are in networks that Discover may not contact, so they are only shown.", 13, Palette.Series[1]));
+        var choices = outside.Select(g => (Network: g.Key, Box: new CheckBox
+        {
+            Content = $"{g.Key} ({g.Count()} device{(g.Count() == 1 ? "" : "s")}{(NetworkRanges.IsPrivate(g.First().Address!) ? "" : ", on the internet")})",
+            IsChecked = NetworkRanges.IsPrivate(g.First().Address!), IsEnabled = _state.Role >= Role.Admin,
+        })).ToList();
+        _discovery.Children.AddRange(choices.Select(c => c.Box));
+        _discovery.Children.Add(_state.Role < Role.Admin ? Ui.Text("An administrator can allow them here.", 13) : Ui.Button("Allow selected networks and discover again", () =>
+        {
+            List<string> wanted = [.. choices.Where(c => c.Box.IsChecked == true).Select(c => c.Network)];
+            if (wanted.Count > 0) _ = AppState.Try(() => AllowAndDiscover(wanted), Report);
+        }));
+    }
+
+    private void ShowNetworks()
+    {
+        _discovery.Children.Add(Ui.Text("Allowed networks: " + string.Join(", ", _state.Config.AllowedNetworks), 12, Palette.Muted));
+        if (_state.Role < Role.Admin) return;
+        foreach (var network in _state.Config.RemovableNetworks)
+            _discovery.Children.Add(Ui.Row(Ui.Text($"{network} was allowed in the app.", 12, Palette.Muted), Ui.Button("Remove", () => _ = AppState.Try(async () =>
+            {
+                await _state.Client.RemoveNetworkAsync(network);
+                _state.SetConfig(await _state.Client.GetConfigAsync());
+                BuildDiscovery();
+            }, Report))));
     }
 
     private void ShowAutomatic(StackPanel panel, DiscoveryStatus status)
@@ -369,8 +446,14 @@ public sealed class DevicePage : UserControl, ILive
         var choices = new List<(CheckBox Box, string Key)>();
         foreach (var found in status.Devices)
         {
-            var label = Ui.Row(new PathIcon { Data = _state.Icon(found.Icon), Foreground = found.AnswersSnmp ? Palette.Ok : Palette.Unknown, Width = 18, Height = 18 },
-                Ui.Text(found.Name, 13), Ui.Text(found.Address ?? found.Note ?? "", 12, Palette.Muted));
+            var label = new Grid { ColumnDefinitions = new("26,Auto,*"), ColumnSpacing = 6 };
+            Control[] parts = [new PathIcon { Data = _state.Icon(found.Icon), Foreground = found.AnswersSnmp ? Palette.Ok : Palette.Unknown, Width = 18, Height = 18 },
+                Ui.Text(found.Name, 13), Ui.Text(string.Join(". ", new[] { found.Address == found.Name ? null : found.Address, found.ExistingId is null || found.Address is null || !MayContact(found.Address) ? found.Note : null }.OfType<string>()), 12, Palette.Muted)];
+            for (var i = 0; i < parts.Length; i++)
+            {
+                Grid.SetColumn(parts[i], i);
+                label.Children.Add(parts[i]);
+            }
             if (!status.NeedsApproval || found.ExistingId is not null)
             {
                 _discovery.Children.Add(label);
@@ -380,6 +463,7 @@ public sealed class DevicePage : UserControl, ILive
             choices.Add((box, found.Key));
             _discovery.Children.Add(box);
         }
+        ShowOutside(status.Devices);
         if (choices.Count > 0)
             _discovery.Children.Add(Ui.Button("Add selected devices", async () => await AppState.Try(async () =>
             {

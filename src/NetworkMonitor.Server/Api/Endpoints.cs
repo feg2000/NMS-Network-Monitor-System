@@ -5,6 +5,7 @@ using System.Text.Json;
 using Npgsql;
 using NetworkMonitor.Core;
 using NetworkMonitor.Core.Configuration;
+using NetworkMonitor.Core.Discovery;
 using NetworkMonitor.Server.Monitoring;
 using NetworkMonitor.Server.Security;
 using NetworkMonitor.Server.Storage;
@@ -221,6 +222,18 @@ public static class Endpoints
         }).For(Role.Engineer);
         app.MapPost("/api/discovery/add", async (List<string> keys, DiscoveryRunner discovery, HttpContext http) =>
             Outcome(await discovery.AddChosenAsync(keys, http.Actor(), http.RequestAborted))).For(Role.Engineer);
+
+        // This list limits where the SNMP logins are sent, so only administrators change it.
+        app.MapPost("/api/discovery/networks", (AllowedNetwork request, ConfigStore config, HttpContext http) =>
+        {
+            if (NetworkRanges.Problem(request.Network) is { } problem) return Task.FromResult(Results.Problem(problem, statusCode: 400));
+            var network = NetworkRanges.Normalise(request.Network)!;
+            return Save(config, http, "allow-network", network, new ConfigChange(ConfigStore.NetworkKind, network, new AllowedNetwork(network)));
+        }).For(Role.Admin);
+        app.MapDelete("/api/discovery/networks", (string network, ConfigStore config, HttpContext http) =>
+            config.Current.Managed.AllowedNetworks.ContainsKey(network)
+                ? Save(config, http, "remove-network", network, new ConfigChange(ConfigStore.NetworkKind, network, null))
+                : Task.FromResult(Results.Problem("This network is allowed in a configuration file, so remove it there.", statusCode: 409))).For(Role.Admin);
 
         app.MapGet("/api/users", async (Accounts accounts, HttpContext http) =>
             Results.Json(await accounts.ListAsync(http.RequestAborted), NmsJson.Options)).For(Role.Admin);

@@ -33,7 +33,7 @@ system:
     keepClearedUntilAcknowledged: true
     notifyDelaySeconds: 20       # time to recognise the cause and combine alarms before anything is sent
   discovery:
-    allowedNetworks: [127.0.0.0/8]   # the simulated devices
+    allowedNetworks: [127.0.0.0/8]   # the simulated devices; the app asks before Discover contacts others
     maxDepth: 10
     maxDevices: 500
     maxConcurrent: 8

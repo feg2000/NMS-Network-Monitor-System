@@ -103,6 +103,28 @@ public class NetworkCrawlerTests
         Assert.Equal(("10.0.0.2", "p7", "mac"), (link.From, link.FromPort, link.Source));
     }
 
+    [Theory]
+    [InlineData("192.168.1.10/24", "192.168.1.0/24")]
+    [InlineData(" 10.20.30.40/8 ", "10.0.0.0/8")]
+    [InlineData("203.0.113.7/32", "203.0.113.7/32")]
+    [InlineData("192.168.1.0", null)]
+    [InlineData("192.168.1/24", null)]
+    [InlineData("192.168.1.0/33", null)]
+    [InlineData("fd00::/64", null)]
+    [InlineData("", null)]
+    public void NetworksAreUnderstoodAsPeopleWriteThem(string text, string? network) => Assert.Equal(network, NetworkRanges.Normalise(text));
+
+    [Fact]
+    public void AnAllowedNetworkCannotBeTheWholeInternet()
+    {
+        Assert.NotNull(NetworkRanges.Problem("0.0.0.0/0"));
+        Assert.NotNull(NetworkRanges.Problem("128.0.0.0/1"));
+        Assert.Null(NetworkRanges.Problem("192.168.1.10/24"));
+        Assert.True(NetworkRanges.Contains(["10.0.0.0/8", "192.168.1.10/24"], "192.168.1.200"));
+        Assert.False(NetworkRanges.Contains(["192.168.1.0/24"], "192.168.2.1"));
+        Assert.False(NetworkRanges.Contains(["192.168.1.0/24"], "not an address"));
+    }
+
     [Fact]
     public async Task AddressesOutsideTheAllowedNetworksAreShownButNeverContacted()
     {

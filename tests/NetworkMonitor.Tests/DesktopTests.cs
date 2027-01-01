@@ -27,6 +27,10 @@ public class DesktopTests
     {
         public AlarmRuleDef? Saved { get; private set; }
         public Task<UiConfig> GetConfigAsync() => Task.FromResult(config);
+        public Task AllowNetworkAsync(string network) { config = config with { AllowedNetworks = [.. config.AllowedNetworks, network], RemovableNetworks = [.. config.RemovableNetworks, network] }; return Task.CompletedTask; }
+        public Task RemoveNetworkAsync(string network) { config = config with { AllowedNetworks = [.. config.AllowedNetworks.Where(n => n != network)], RemovableNetworks = [] }; return Task.CompletedTask; }
+        public List<string> Discovered { get; } = [];
+        public DiscoveryStatus Found { get; set; } = new();
         public Task<List<HistorySeriesView>> GetHistoryAsync(string metric, IEnumerable<string> devices, double minutes) => Task.FromResult<List<HistorySeriesView>>([]);
         public Task AcknowledgeAsync(Guid alarm) => Task.CompletedTask;
         public Task<DeviceSettings> GetSettingsAsync(string device) => Task.FromResult(new DeviceSettings(new() { Name = device, Type = "vehicle", Enabled = true }, true));
@@ -52,8 +56,8 @@ public class DesktopTests
             new() { Time = DateTimeOffset.UtcNow, Device = "v1", Kind = EventKind.Trap, Source = "1.3.6.1.4.1.9.1", Text = "Fan failed", Count = 7, LastTime = DateTimeOffset.UtcNow },
             new() { Time = DateTimeOffset.UtcNow, Device = "v1", Kind = EventKind.Log, Source = "su", Value = 2, Text = "su: failed for root", Detail = [] },
         ], false));
-        public Task StartDiscoveryAsync(string device) => Task.CompletedTask;
-        public Task<DiscoveryStatus> GetDiscoveryAsync() => Task.FromResult(new DiscoveryStatus());
+        public Task StartDiscoveryAsync(string device) { Discovered.Add(device); return Task.CompletedTask; }
+        public Task<DiscoveryStatus> GetDiscoveryAsync() => Task.FromResult(Found);
         public Task AddDiscoveredAsync(List<string> keys) => Task.CompletedTask;
         public List<UserInfo> Users { get; } = [new("tester", Role.Admin, false)];
         public Task<List<UserInfo>> GetUsersAsync() => Task.FromResult(Users.ToList());
@@ -337,6 +341,58 @@ public class DesktopTests
         Assert.Single(client.Users);
     }, Role.Admin);
 
+    private static void WithDevicePage(Role role, Action<Window, FakeClient> test)
+    {
+        var client = new FakeClient(new() { Version = "1", SystemName = "", AllowedNetworks = ["10.0.0.0/8"] });
+        var state = new AppState(client, role);
+        state.SetConfig(client.GetConfigAsync().Result);
+        state.Apply(new() { Node = "n", ConfigVersion = "1", Full = true, Devices = [new() { Id = "sw", Name = "sw", Address = "192.168.7.10", Enabled = true }], Alarms = [] });
+        var window = new Window { Width = 1200, Height = 1400, Content = new DevicePage(state, "sw", () => { }) };
+        window.Show();
+        Draw(window);
+        test(window, client);
+        window.Close();
+    }
+
+    private static bool Shows(Window window, string text) => window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text?.Contains(text) == true);
+
+    private static void WaitFor(Window window, Func<bool> condition)
+    {
+        for (var i = 0; i < 100 && !condition(); i++)
+        {
+            Thread.Sleep(50);
+            Draw(window);
+        }
+        Assert.True(condition());
+    }
+
+    [Fact]
+    public Task AnAdministratorIsAskedToAllowTheNetworkOfADeviceAndOfThoseBehindIt() => Run((_, _, _) => WithDevicePage(Role.Admin, (window, client) =>
+    {
+        Press(window, "Discover");
+        Assert.Empty(client.Discovered);
+        Last<TextBox>(window, "Network to allow").Text = "192.168.8.0/24";
+        Press(window, "Allow and discover");
+        Assert.Empty(client.Discovered);   // the device is not in this network
+
+        client.Found = new() { Message = "Found 2 devices", Devices = [new("a", "near", "192.168.7.11", null, "device", true, null, null), new("b", "far", "172.20.1.5", null, "device", false, null, null)] };
+        Last<TextBox>(window, "Network to allow").Text = NetworkMonitor.Core.Discovery.NetworkRanges.Suggest("192.168.7.10");
+        Press(window, "Allow and discover");
+        WaitFor(window, () => window.GetVisualDescendants().OfType<CheckBox>().Any(c => c.Content as string == "172.20.1.0/24 (1 device)"));
+        Press(window, "Allow selected networks and discover again");
+        WaitFor(window, () => client.Discovered.Count == 2);
+        Assert.Equal(["10.0.0.0/8", "192.168.7.0/24", "172.20.1.0/24"], client.GetConfigAsync().Result.AllowedNetworks);
+    }));
+
+    [Fact]
+    public Task AnEngineerIsToldToAskAnAdministrator() => Run((_, _, _) => WithDevicePage(Role.Engineer, (window, client) =>
+    {
+        Press(window, "Discover");
+        Assert.True(Shows(window, "An administrator can allow it here."));
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "Allow and discover");
+        Assert.Empty(client.Discovered);
+    }));
+
     [Fact]
     public Task OnlyAdministratorsSeeTheAccounts() => Run((window, _, _) =>
         Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "Accounts"));
@@ -364,6 +420,48 @@ public class DesktopTests
             foreach (var other in state.Devices.Keys.Where(d => d != link.From && d != link.To))
                 for (var t = 0.0; t <= 1; t += 0.02)
                     Assert.True(Point.Distance(diagram.PointOn(link, t), diagram.CenterOf(other)!.Value) > 25, $"{link.From}-{link.To} passes {other}");
+        Assert.All(state.Devices.Keys, d =>
+        {
+            var at = diagram.CenterOf(d)!.Value;
+            Assert.DoesNotContain(diagram.PortLabels.TakeLast(6), p => Math.Abs(p.At.X - at.X) < 30 && p.At.Y - at.Y is > 20 and < 45);
+        });
+        window.Close();
+    });
+
+    [Fact]
+    public Task SeparateNetworksAreDrawnBesideEachOther() => Run((_, _, _) =>
+    {
+        var (_, diagram, window) = Diagram(["a", "a1", "a2", "b", "b1"], ("a", "a1"), ("a", "a2"), ("b", "b1"));
+        double X(string d) => diagram.CenterOf(d)!.Value.X;
+        Assert.True(new[] { "a", "a1", "a2" }.Max(X) + 50 < new[] { "b", "b1" }.Min(X));
+        Assert.Equal(diagram.CenterOf("a")!.Value.Y, diagram.CenterOf("b")!.Value.Y, 1.0);
+        window.Close();
+    });
+
+    [Fact]
+    public Task PortLabelsDoNotCoverEachOther() => Run((_, _, _) =>
+    {
+        // The demo office: the second path leaves floor-1 right beside the cable to its access point.
+        var (_, diagram, window) = Diagram(["main", "f1", "f2", "printer", "camera", "ap1", "ap2", "server", "ups", "router"],
+            ("main", "f1"), ("main", "f2"), ("f1", "f2"), ("main", "server"), ("main", "ups"), ("main", "router"), ("f1", "printer"), ("f1", "camera"), ("f1", "ap1"), ("f2", "ap2"));
+        var labels = diagram.PortLabels.Select(p => p.At).ToList();
+        for (var i = 0; i < labels.Count; i++)
+            for (var j = 0; j < i; j++)
+                Assert.False(Math.Abs(labels[i].X - labels[j].X) < 18 && Math.Abs(labels[i].Y - labels[j].Y) < 14, $"{labels[i]} covers {labels[j]}");
+        window.Close();
+    });
+
+    [Fact]
+    public Task ADeviceWithoutAKnownCableStaysInTheDiagram() => Run((_, _, _) =>
+    {
+        var (state, diagram, window) = Diagram(["root", "a", "b", "my-pc", "printer"], ("root", "a"), ("root", "b"));
+        var lowest = new[] { "root", "a", "b" }.Max(d => diagram.CenterOf(d)!.Value.Y);
+        Assert.All(["my-pc", "printer"], d => Assert.True(diagram.CenterOf(d)!.Value.Y > lowest + 50));
+        Assert.Equal(5, state.Devices.Keys.Select(d => diagram.CenterOf(d)!.Value).Distinct().Count());
+        string? opened = null;
+        state.OpenDevice = id => opened = id;
+        Click(window, diagram, diagram.CenterOf("my-pc")!.Value);
+        Assert.Equal("my-pc", opened);
         window.Close();
     });
 

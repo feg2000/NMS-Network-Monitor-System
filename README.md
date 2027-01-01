@@ -16,7 +16,7 @@ program as below, adapted by configuration alone.*
 ![The network behind it, with one link down](docs/images/airport-network.png)
 
 *The network of the same sample, found by Discover. The red link is a radio that was just disconnected. The vehicles are
-not in this diagram, because they are reached by radio and not through a switch port.*
+in a row of their own, because they are reached by radio and not through a switch port.*
 
 ## What it does
 
