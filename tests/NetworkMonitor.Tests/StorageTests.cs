@@ -31,7 +31,7 @@ public class StorageTests(PostgresFixture postgres)
     {
         await using var db = await postgres.CreateDatabase();
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Migrations.ApplyAsync(db, Ct)));
-        Assert.Equal(4, await Scalar<long>(db, "select count(*) from schema_versions"));
+        Assert.Equal(5, await Scalar<long>(db, "select count(*) from schema_versions"));
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public class StorageTests(PostgresFixture postgres)
         await using var db = await postgres.CreateDatabase();
         await using (var old = db.CreateCommand("update schema_versions set name = 'OldName.Server.Storage.Migrations.' || name")) await old.ExecuteNonQueryAsync(Ct);
         await Migrations.ApplyAsync(db, Ct);
-        Assert.Equal(4, await Scalar<long>(db, "select count(*) from schema_versions"));
+        Assert.Equal(5, await Scalar<long>(db, "select count(*) from schema_versions"));
     }
 
     [Fact]
@@ -108,6 +108,76 @@ public class StorageTests(PostgresFixture postgres)
         Assert.Equal("op", saved.AcknowledgedBy);
         Assert.NotNull(saved.ClearedAt);
         Assert.Empty(await store.OpenAsync(["d"], Ct));
+    }
+
+    [Fact]
+    public async Task AnAlarmThatComesBackReplacesTheEarlierOneAlsoAfterARestart()
+    {
+        await using var db = await postgres.CreateDatabase();
+        var node = Node(db, "a");
+        await node.JoinAsync(Ct);
+        await node.TickAsync(Ct);
+        var store = new AlarmStore(db);
+        var rule = new AlarmRuleDef { Id = "r", Name = "Gone", Metric = "reachable", When = Comparison.Equal, Value = 0, Severity = "x" };
+        var device = new DeviceDef { Id = "d", Type = "t" };
+        var config = new NmsConfig { System = new(), Devices = [device], AlarmRules = [rule] };
+        var start = DateTimeOffset.UtcNow.AddHours(-1);
+        AlarmEngine Engine()
+        {
+            var engine = new AlarmEngine();
+            engine.Configure(config, start);
+            engine.Changed += (alarm, happened) => Assert.True(store.SaveAsync(new(alarm, happened, alarm.ClearedAt is null || alarm.AcknowledgedAt is null, 0, node.Owned[0]), [], TimeSpan.Zero, Ct).GetAwaiter().GetResult());
+            return engine;
+        }
+        void Reachable(AlarmEngine engine, double value, int minute) => engine.Observe(device, "t", [new("reachable", null, [new("reachable", "", value, start)])], start.AddMinutes(minute));
+
+        var engine = Engine();
+        for (var i = 0; i < 3; i++)
+        {
+            Reachable(engine, 0, i * 10);
+            Reachable(engine, 1, i * 10 + 1);
+        }
+        Assert.Equal(3, Assert.Single(engine.Current()).Times);
+
+        // After a restart only the latest is left, and it goes on counting.
+        engine = Engine();
+        var open = await store.OpenAsync(["d"], Ct);
+        Assert.Single(open);
+        engine.Restore(open);
+        Assert.Single(engine.Current());
+        Reachable(engine, 0, 40);
+        var alarm = Assert.Single(engine.Current());
+        Assert.Equal((4, start, 4), (alarm.Times, alarm.FirstAt!.Value, (await store.HistoryAsync(DateTimeOffset.UtcNow, 10, Ct)).Count), new TimeTolerance());
+        Reachable(engine, 1, 41);
+
+        // Once acknowledged, nothing comes back and counting starts again.
+        await store.AcknowledgeAsync(alarm.Id, "op", Ct);
+        engine.Acknowledge("d", alarm.Id, "op", DateTimeOffset.UtcNow);
+        Assert.Empty(await store.OpenAsync(["d"], Ct));
+        Reachable(engine, 0, 50);
+        Assert.Equal((1, null), (Assert.Single(engine.Current()).Times, Assert.Single(engine.Current()).FirstAt));
+    }
+
+    private sealed class TimeTolerance : IEqualityComparer<(int, DateTimeOffset, int)>
+    {
+        public bool Equals((int, DateTimeOffset, int) a, (int, DateTimeOffset, int) b) => a.Item1 == b.Item1 && a.Item3 == b.Item3 && (a.Item2 - b.Item2).Duration() < TimeSpan.FromMilliseconds(1);
+        public int GetHashCode((int, DateTimeOffset, int) x) => 0;
+    }
+
+    [Fact]
+    public async Task TheUpdateClosesAlarmsThatWereReplacedLongAgo()
+    {
+        await using var db = await postgres.CreateDatabase();
+        await using (var before = db.CreateCommand("""
+            alter table alarms drop column times, drop column first_at;
+            delete from schema_versions where name like '005%';
+            insert into alarms (id, key, device, rule, instance, severity, message, channels, raised_at, cleared_at, is_open) values
+                (gen_random_uuid(), 'k', 'd', 'r', '', 'x', 'replaced', '{}', now() - interval '3 h', now() - interval '2 h', true),
+                (gen_random_uuid(), 'k', 'd', 'r', '', 'x', 'latest', '{}', now() - interval '1 h', now(), true),
+                (gen_random_uuid(), 'other', 'd', 'r', '', 'x', 'only one', '{}', now() - interval '4 h', now(), true)
+            """)) await before.ExecuteNonQueryAsync(Ct);
+        await Migrations.ApplyAsync(db, Ct);
+        Assert.Equal(["latest", "only one"], (await new AlarmStore(db).OpenAsync(["d"], Ct)).Select(a => a.Message).Order());
     }
 
     [Fact]

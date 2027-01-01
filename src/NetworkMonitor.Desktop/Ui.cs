@@ -82,6 +82,10 @@ public static class Ui
         };
     }
 
+    public static string Duration(TimeSpan time) =>
+        time.TotalSeconds < 60 ? $"{Math.Max(1, (int)time.TotalSeconds)} s" : time.TotalMinutes < 60 ? $"{(int)time.TotalMinutes} min"
+        : time.TotalHours < 24 ? $"{(int)time.TotalHours} h {time.Minutes} min" : $"{(int)time.TotalDays} days";
+
     public static string Age(DateTimeOffset time)
     {
         var age = DateTimeOffset.UtcNow - time;

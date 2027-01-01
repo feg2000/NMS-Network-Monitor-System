@@ -361,10 +361,13 @@ public sealed class AlarmEngine
         string message, DateTimeOffset now)
     {
         if (IsOpen(device.Id, key)) return;
+
+        // It recovered, but came back before anyone acknowledged it. The new alarm takes its place and keeps count.
+        var before = Find(device.Id, key);
         var alarm = Route(new Alarm
         {
             Key = key, Rule = rule, Device = device.Id, Instance = instance,
-            Severity = severity, Message = message, RaisedAt = now,
+            Severity = severity, Message = message, RaisedAt = now, Times = (before?.Times ?? 0) + 1, FirstAt = before is null ? null : before.FirstAt ?? before.RaisedAt,
         }, device, type, AlarmEvent.Raised);
         Set(alarm);
         Changed?.Invoke(alarm, AlarmEvent.Raised);

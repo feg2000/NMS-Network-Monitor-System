@@ -8,7 +8,7 @@ views:
     columns: 4
     widgets:
       - { title: Network, type: topology, columnSpan: 4, rowSpan: 4 }   # click an icon for its settings
-      - { title: Active alarms, type: alarmList, columnSpan: 4 }
+      - { title: Alarms, type: alarmList, columnSpan: 4 }
 
   - { id: alarms, name: Alarms, type: alarms, order: 1 }
   - { id: devices, name: Devices, type: devices, order: 2 }

@@ -116,6 +116,17 @@ public static class Endpoints
             return Results.NoContent();
         }).For(Role.Operator);
 
+        app.MapPost("/api/alarms/acknowledge", async (AcknowledgeRequest request, AlarmStore alarms, NpgsqlDataSource db, HttpContext http) =>
+        {
+            if (request.Alarms.Count > 1000) return Results.Problem("At most 1000 alarms at once.", statusCode: 400);
+
+            // A colleague may have been faster with some of them, which is no problem.
+            foreach (var id in request.Alarms.Distinct())
+                if (await alarms.AcknowledgeAsync(id, http.Actor().Name, http.RequestAborted) is { } alarm)
+                    await AuditLog.WriteAsync(db, http.Actor(), "acknowledge", $"{alarm.Key} {alarm.Message}", http.RequestAborted);
+            return Results.NoContent();
+        }).For(Role.Operator);
+
         app.MapGet("/api/devices/{id}/settings", (string id, ConfigStore config) =>
         {
             if (!config.Current.Devices.TryGetValue(id, out var d)) return Results.NotFound();

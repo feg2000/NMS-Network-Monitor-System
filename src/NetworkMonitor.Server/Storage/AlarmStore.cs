@@ -10,7 +10,7 @@ public sealed record AlarmChange(Alarm Alarm, AlarmEvent Event, bool IsOpen, int
 public sealed class AlarmStore(NpgsqlDataSource db)
 {
     private const string Columns =
-        "id, key, device, rule, instance, severity, message, channels, raised_at, cleared_at, acknowledged_at, acknowledged_by";
+        "id, key, device, rule, instance, severity, message, channels, raised_at, cleared_at, acknowledged_at, acknowledged_by, times, first_at";
 
     /// <summary>
     /// Saves an alarm and queues its notifications in one transaction. Returns false if this
@@ -28,7 +28,7 @@ public sealed class AlarmStore(NpgsqlDataSource db)
 
         var a = change.Alarm;
         await using (var save = new NpgsqlCommand($"""
-            insert into alarms ({Columns}, is_open) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            insert into alarms ({Columns}, is_open) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             on conflict (id) do update set
                 channels = excluded.channels,
                 cleared_at = coalesce(alarms.cleared_at, excluded.cleared_at),
@@ -45,8 +45,16 @@ public sealed class AlarmStore(NpgsqlDataSource db)
             p.Add(Optional(a.ClearedAt));
             p.Add(Optional(a.AcknowledgedAt));
             p.Add(new() { Value = (object?)a.AcknowledgedBy ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
+            p.Add(new() { Value = a.Times });
+            p.Add(Optional(a.FirstAt));
             p.Add(new() { Value = change.IsOpen });
             await save.ExecuteNonQueryAsync(ct);
+        }
+        if (change.Event == AlarmEvent.Raised && a.Times > 1)
+        {
+            await using var replaced = new NpgsqlCommand("update alarms set is_open = false where device = $1 and key = $2 and id <> $3 and is_open and cleared_at is not null", connection)
+                { Parameters = { new() { Value = a.Device }, new() { Value = a.Key }, new() { Value = a.Id } } };
+            await replaced.ExecuteNonQueryAsync(ct);
         }
 
         if (channels.Count > 0)
@@ -150,6 +158,7 @@ public sealed class AlarmStore(NpgsqlDataSource db)
                 ClearedAt = r.IsDBNull(9) ? null : r.GetFieldValue<DateTimeOffset>(9),
                 AcknowledgedAt = r.IsDBNull(10) ? null : r.GetFieldValue<DateTimeOffset>(10),
                 AcknowledgedBy = r.IsDBNull(11) ? null : r.GetString(11),
+                Times = r.GetInt32(12), FirstAt = r.IsDBNull(13) ? null : r.GetFieldValue<DateTimeOffset>(13),
             });
         return result;
     }

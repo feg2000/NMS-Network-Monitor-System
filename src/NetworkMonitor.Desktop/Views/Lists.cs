@@ -1,6 +1,7 @@
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -9,9 +10,11 @@ using NetworkMonitor.Core.Configuration;
 
 namespace NetworkMonitor.Desktop.Views;
 
-/// <summary>Open alarms with an acknowledge button. Side effects of a larger outage are hidden unless asked for.</summary>
+/// <summary>Alarms that are active, and below them those that recovered but that nobody has acknowledged yet. Side effects of a larger outage are hidden unless asked for.</summary>
 public sealed class AlarmList : UserControl, ILive
 {
+    private sealed record Heading(string Text, List<Guid> Recovered);
+
     private readonly AppState _state;
     private readonly MatchDef _match;
     private readonly ListBox _list = new() { Background = Brushes.Transparent };
@@ -23,7 +26,7 @@ public sealed class AlarmList : UserControl, ILive
     public AlarmList(AppState state, MatchDef match, bool compact)
     {
         (_state, _match) = (state, match);
-        _list.ItemTemplate = new FuncDataTemplate<Alarm>((a, _) => a is null ? new Panel() : Line(a));
+        _list.ItemTemplate = new FuncDataTemplate<object>((item, _) => item switch { Alarm a => Line(a), Heading h => Title(h), _ => new Panel() });
         var dock = new DockPanel();
         var top = compact ? new StackPanel() : Ui.Row(_showSuppressed);
         _showSuppressed.IsCheckedChanged += (_, _) => Refresh();
@@ -48,22 +51,38 @@ public sealed class AlarmList : UserControl, ILive
         var related = _state.Alarms.Where(a => a.PartOf is not null).GroupBy(a => a.PartOf!.Value).ToDictionary(g => g.Key, g => g.Count());
         if (alarms.SequenceEqual(_shown) && related.Count == _related.Count && related.All(r => _related.GetValueOrDefault(r.Key) == r.Value)) return;
         (_shown, _related) = (alarms, related);
+        List<Alarm> active = [.. alarms.Where(a => a.ClearedAt is null)], recovered = [.. alarms.Where(a => a.ClearedAt is not null)];
+        List<object> items = [];
+        if (active.Count > 0) items.AddRange([new Heading($"Active now ({active.Count})", []), .. active]);
+        if (recovered.Count > 0) items.AddRange([new Heading($"Recovered, not yet acknowledged ({recovered.Count})", [.. recovered.Select(a => a.Id)]), .. recovered]);
         _list.ItemsSource = null;
-        _list.ItemsSource = alarms;
+        _list.ItemsSource = items;
+    }
+
+    private Control Title(Heading h)
+    {
+        var row = Ui.Row(Ui.Text(h.Text, 14, Palette.Muted, bold: true));
+        row.MinHeight = 30;
+
+        // Only what is on the screen: an alarm that recovers in this moment has not been seen yet.
+        if (h.Recovered.Count > 1 && _state.Role >= Role.Operator)
+            row.Children.Add(Ui.Button("Acknowledge all recovered", async () =>
+                await AppState.Try(() => _state.Client.AcknowledgeAsync(h.Recovered), message => _note.Text = message)));
+        return row;
     }
 
     private Control Line(Alarm a)
     {
         var dock = new DockPanel { MinHeight = 34 };
+        var (isActive, severityName) = (a.ClearedAt is null, _state.Severity(a.Severity)?.Name ?? a.Severity);
         var severity = new Border
         {
-            Background = a.ClearedAt is null ? _state.SeverityBrush(a.Severity) : Brushes.Transparent,
-            BorderBrush = _state.SeverityBrush(a.Severity), BorderThickness = new(1), CornerRadius = new(4), Width = 76, Height = 24, Margin = new(0, 0, 12, 0),
+            Background = isActive ? _state.SeverityBrush(a.Severity) : Palette.Ok, CornerRadius = new(4), Width = 84, Height = 24, Margin = new(0, 0, 12, 0),
             Child = new TextBlock
             {
-                Text = _state.Severity(a.Severity)?.Name ?? a.Severity, FontSize = 12, FontWeight = FontWeight.SemiBold,
+                Text = isActive ? severityName : "Recovered", FontSize = 12, FontWeight = FontWeight.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                Foreground = a.ClearedAt is not null ? Palette.Text : Contrast(_state.Severity(a.Severity)?.Color),
+                Foreground = isActive ? Contrast(_state.Severity(a.Severity)?.Color) : Brushes.White,
             },
         };
         DockPanel.SetDock(severity, Dock.Left);
@@ -75,10 +94,13 @@ public sealed class AlarmList : UserControl, ILive
                 await AppState.Try(() => _state.Client.AcknowledgeAsync(a.Id), message => _note.Text = message), primary: true));
         DockPanel.SetDock(actions, Dock.Right);
 
-        var state = a.ClearedAt is { } cleared ? $"cleared {cleared.ToLocalTime().ToString("T", CultureInfo.CurrentCulture)}" : "active";
-        var text = Ui.Column(Ui.Text(a.Message, 13, a.ClearedAt is null ? Palette.Text : Palette.Muted),
-            Ui.Text($"{a.RaisedAt.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)}, {state}"
-                + (_related.TryGetValue(a.Id, out var count) ? $", {count} side effect{(count == 1 ? "" : "s")}" : "") + (a.Suppressed ? ", side effect" : ""), 11, Palette.Muted));
+        string When(DateTimeOffset time) => time.ToLocalTime().ToString(time.ToLocalTime().Date == DateTime.Today ? "T" : "g", CultureInfo.CurrentCulture);
+        var facts = Ui.Text("", 12, Palette.Muted);
+        if (!isActive) facts.Inlines!.Add(new Run($"{severityName}. ") { Foreground = _state.SeverityBrush(a.Severity), FontWeight = FontWeight.SemiBold });
+        facts.Inlines!.Add(new Run((a.ClearedAt is { } cleared ? $"Began {When(a.RaisedAt)}, recovered {When(cleared)}, after {Ui.Duration(cleared - a.RaisedAt)}" : $"Since {When(a.RaisedAt)}")
+            + (_related.TryGetValue(a.Id, out var count) ? $", {count} side effect{(count == 1 ? "" : "s")}" : "") + (a.Suppressed ? ", side effect" : "")));
+        if (a.Times > 1) facts.Inlines!.Add(new Run($".  Happened {a.Times} times since {When(a.FirstAt ?? a.RaisedAt)}") { Foreground = Palette.Series[1], FontWeight = FontWeight.SemiBold });
+        var text = Ui.Column(Ui.Text(a.Message, 13), facts);
         text.Spacing = 0;
         dock.Children.AddRange([severity, actions, text]);
         return dock;

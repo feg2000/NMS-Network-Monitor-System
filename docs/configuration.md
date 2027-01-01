@@ -39,6 +39,11 @@ does not get the main alarm. This needs known links, so run Discover first.
 A condition can count: with `times: 4` and `withinMinutes: 60` it has to become true four times within an hour. Trap
 rules can count in the same way. An alarm from a trap that no other trap clears ends when someone acknowledges it.
 
+When a problem ends by itself, its alarm moves to **Recovered, not yet acknowledged** and stays there until someone
+acknowledges it, so that nobody overlooks a device that fails every night. If it comes back before that, the list shows
+how often it happened. With `keepClearedUntilAcknowledged: false` under `system.alarms`, recovered alarms disappear at
+once and are only listed under **Events**.
+
 ## Event history
 
 **Events**, and **Event history** on a device's page, list alarms, traps, state changes, lost connections and settings

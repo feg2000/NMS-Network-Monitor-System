@@ -56,6 +56,10 @@ public sealed record Alarm
     public DateTimeOffset? AcknowledgedAt { get; init; }
     public string? AcknowledgedBy { get; init; }
 
+    /// <summary>How often this happened since someone last acknowledged it, and when that began.</summary>
+    public int Times { get; init; } = 1;
+    public DateTimeOffset? FirstAt { get; init; }
+
     /// <summary>True for a side effect of another problem, which has its own alarm.</summary>
     public bool Suppressed { get; init; }
 
@@ -100,6 +104,9 @@ public sealed record LiveUpdate
     /// <summary>All open alarms, or null if nothing changed.</summary>
     public List<Alarm>? Alarms { get; init; }
 }
+
+/// <summary>Acknowledges several alarms at once.</summary>
+public sealed record AcknowledgeRequest(List<Guid> Alarms);
 
 public enum EventKind { State, Connection, Trap, AlarmRaised, AlarmCleared, AlarmAcknowledged, Change, Log }
 
