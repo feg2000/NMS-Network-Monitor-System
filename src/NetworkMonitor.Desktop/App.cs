@@ -73,7 +73,7 @@ public sealed class MainWindow : Window
             await AppState.Try(async () =>
             {
                 await login();
-                var state = new AppState(client, client.Session!.Role) { CompanyAccount = client.Session.Company };
+                var state = new AppState(client, client.Session!.Role) { CompanyAccount = client.Session.Company, Panes = new(PaneSizes.DefaultFile) };
                 state.SetConfig(await client.GetConfigAsync());
                 ShowMain(client, state);
             }, text => problem.Text = text);
@@ -180,7 +180,7 @@ public sealed class Shell : UserControl
     private readonly ContentControl _screen = new() { Margin = new(8), HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly StackPanel _counts = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly TextBlock _title = Ui.Text("", 18, bold: true), _link = Ui.Text("", 12, Palette.Muted), _warning = Ui.Text("", 13, Brushes.White);
-    private readonly Border _banner;
+    private readonly Border _banner, _side;
     private string _view = "";
     private string? _device;
     private string _menuVersion = "";
@@ -201,7 +201,7 @@ public sealed class Shell : UserControl
         DockPanel.SetDock(_title, Dock.Left);
         header.Children.AddRange([right, _title, _counts]);
 
-        var side = new Border { Background = Palette.Panel, Width = 190, Child = new ScrollViewer { Content = _menu }, Margin = new(0, 1, 0, 0) };
+        var side = _side = new Border { Background = Palette.Panel, Child = new ScrollViewer { Content = _menu }, Margin = new(0, 1, 0, 0) };
         var page = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
         DockPanel.SetDock(_banner, Dock.Top);
@@ -231,24 +231,53 @@ public sealed class Shell : UserControl
         if (_device is null) OpenView(_view);
     }
 
+    private const string MenuPane = "menu";
+    private bool IsNarrow => _state.Panes[MenuPane] is not null;
+
     private void BuildMenu()
     {
+        _side.Width = IsNarrow ? 58 : 190;
         _menu.Children.Clear();
-        foreach (var view in _state.Config.Views)
+        _menu.Children.Add(MenuButton(IsNarrow ? "Show the menu" : "Hide the menu", "M3 5 H21 V7.5 H3 Z M3 10.75 H21 V13.25 H3 Z M3 16.5 H21 V19 H3 Z", false, () =>
         {
-            var button = Ui.Button(view.Name, () => OpenView(view.Id));
-            button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.HorizontalContentAlignment = HorizontalAlignment.Left;
-            button.Background = view.Id == _view && _device is null ? Palette.PanelLight : Brushes.Transparent;
-            button.Padding = new(12, 9);
-            _menu.Children.Add(button);
-        }
-        if (_state.Role < Role.Admin) return;
-        var accounts = Ui.Button("Accounts", () => Show(AccountsPlace, new AccountsPage(_state, _user)));
-        (accounts.HorizontalAlignment, accounts.HorizontalContentAlignment) = (HorizontalAlignment.Stretch, HorizontalAlignment.Left);
-        accounts.Background = _device == AccountsPlace ? Palette.PanelLight : Brushes.Transparent;
-        accounts.Padding = new(12, 9);
-        _menu.Children.Add(accounts);
+            _state.Panes.Set(MenuPane, IsNarrow ? null : 1);
+            BuildMenu();
+        }, showName: false));
+        foreach (var view in _state.Config.Views)
+            _menu.Children.Add(MenuButton(view.Name, _state.Config.Icons.GetValueOrDefault(view.Icon) ?? IconOf(view.Type), view.Id == _view && _device is null, () => OpenView(view.Id), !IsNarrow));
+        if (_state.Role == Role.Admin)
+            _menu.Children.Add(MenuButton("Accounts", "M12 3 A4.5 4.5 0 1 0 12.01 3 Z M3 21 C3 16 7 14 12 14 C17 14 21 16 21 21 Z", _device == AccountsPlace,
+                () => Show(AccountsPlace, new AccountsPage(_state, _user)), !IsNarrow));
+    }
+
+    private static string IconOf(ViewType type) => type switch
+    {
+        ViewType.Map => "M12 2 A7 7 0 0 0 5 9 C5 14 12 22 12 22 C12 22 19 14 19 9 A7 7 0 0 0 12 2 Z M12 6.5 A2.5 2.5 0 1 0 12.01 6.5 Z",
+        ViewType.Alarms => "M12 2 C8.5 2 6 4.5 6 8 V14 L4 17 V18 H20 V17 L18 14 V8 C18 4.5 15.5 2 12 2 Z M10 19.5 H14 A2 2 0 0 1 10 19.5 Z",
+        ViewType.Devices => "M3 4 H21 V10 H3 Z M6 6 V8 H8 V6 Z M3 14 H21 V20 H3 Z M6 16 V18 H8 V16 Z",
+        ViewType.Events => "M3 5 H6 V8 H3 Z M8 5 H21 V8 H8 Z M3 10.5 H6 V13.5 H3 Z M8 10.5 H21 V13.5 H8 Z M3 16 H6 V19 H3 Z M8 16 H21 V19 H8 Z",
+        _ => "M3 3 H11 V13 H3 Z M13 3 H21 V9 H13 Z M13 11 H21 V21 H13 Z M3 15 H11 V21 H3 Z",
+    };
+
+    private static Button MenuButton(string name, string icon, bool isCurrent, Action action, bool showName)
+    {
+        Geometry? shape = null;
+        try { shape = Geometry.Parse(icon); }
+        catch (Exception) { }   // a mistake in the configuration must not hide the menu
+        var content = Ui.Row(new PathIcon { Data = shape, Width = 17, Height = 17, Foreground = isCurrent ? Palette.Accent : Palette.Muted });
+        content.Spacing = 12;
+        if (showName) content.Children.Add(Ui.Text(name, 14));
+        var button = new Button
+        {
+            Content = content, Padding = new(12, 9), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+            Background = isCurrent ? Palette.PanelLight : Brushes.Transparent,
+        };
+        button.Click += (_, _) => action();
+        Avalonia.Automation.AutomationProperties.SetName(button, name);
+        if (showName) return button;
+        ToolTip.SetTip(button, name);
+        ToolTip.SetPlacement(button, PlacementMode.Right);
+        return button;
     }
 
     private const string AccountsPlace = "/accounts";

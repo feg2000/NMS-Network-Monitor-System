@@ -185,41 +185,101 @@ public sealed class GaugeBars : Control, ILive
     }
 }
 
-/// <summary>A dashboard laid out from its configuration.</summary>
+/// <summary>A dashboard laid out from its configuration. People can change the heights of its parts.</summary>
 public sealed class Dashboard : UserControl, ILive
 {
+    private sealed record Placed(WidgetDef Widget, Control Content, Border Card, int Row, int Column);
+
     private readonly List<ILive> _live = [];
+    private readonly AppState _state;
+    private readonly ViewDef _view;
+    private PaneStack _stack = new();
 
     public Dashboard(AppState state, ViewDef view)
     {
-        var grid = new Grid();
-        for (var i = 0; i < view.Columns; i++) grid.ColumnDefinitions.Add(new(1, GridUnitType.Star));
+        (_state, _view) = (state, view);
+        Build();
+    }
 
-        // Widgets flow left to right into the first free space, like words on a page.
-        var taken = new HashSet<(int Row, int Column)>();
-        var (row, column) = (0, 0);
-        foreach (var w in view.Widgets)
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        _stack.Viewport = e.NewSize.Height;
+    }
+
+    private void Build()
+    {
+        _live.Clear();
+        var placed = Place();
+        _stack = new() { Viewport = Bounds.Height };
+
+        // Widgets beside each other form one part. A handle fits only where no widget reaches across.
+        var parts = new List<List<Placed>>();
+        var end = 0;
+        foreach (var p in placed.OrderBy(p => p.Row).ThenBy(p => p.Column))
         {
-            bool Free(int r, int c) => c + w.ColumnSpan <= view.Columns
+            if (parts.Count == 0 || p.Row >= end) parts.Add([]);
+            parts[^1].Add(p);
+            end = Math.Max(end, p.Row + p.Widget.RowSpan);
+        }
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var (part, isLast, pane) = (parts[i], i == parts.Count - 1, $"{_view.Id}/{i + 1} of {parts.Count}");
+            var fills = isLast && part.Any(p => p.Widget.Type is WidgetType.AlarmList or WidgetType.Topology or WidgetType.Chart);
+            var height = isLast ? null : _state.Panes[pane];
+            var rows = part.Max(p => p.Row + p.Widget.RowSpan) - part[0].Row;
+            double least = part.Max(p => p.Widget.Type == WidgetType.AlarmList ? 190 : 150 * p.Widget.RowSpan);
+            var grid = Arrange(part, rows, stretch: fills || height is not null);
+            _stack.Add(grid, height, fills ? least : null, isLast ? null : wanted =>
+            {
+                _state.Panes.Set(pane, wanted);
+                Build();
+            });
+        }
+        Content = new ScrollViewer { Content = _stack, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    }
+
+    /// <summary>Widgets flow left to right into the first free space, like words on a page.</summary>
+    private List<Placed> Place()
+    {
+        var placed = new List<Placed>();
+        var taken = new HashSet<(int Row, int Column)>();
+        foreach (var w in _view.Widgets)
+        {
+            var (row, column) = (0, 0);
+            bool Free(int r, int c) => c + w.ColumnSpan <= _view.Columns
                 && Enumerable.Range(r, w.RowSpan).All(y => Enumerable.Range(c, w.ColumnSpan).All(x => !taken.Contains((y, x))));
             while (!Free(row, column))
-                if (++column >= view.Columns) (row, column) = (row + 1, 0);
+                if (++column >= _view.Columns) (row, column) = (row + 1, 0);
             for (var y = row; y < row + w.RowSpan; y++)
                 for (var x = column; x < column + w.ColumnSpan; x++) taken.Add((y, x));
 
-            var content = Create(state, w);
+            var content = Create(_state, w);
             _live.Add((ILive)content);
-            var card = Ui.Card(content, w.Title);
-            Grid.SetRow(card, row);
+            placed.Add(new(w, content, Ui.Card(w.Type is WidgetType.DeviceOverview or WidgetType.Gauge
+                ? new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } : content, w.Title), row, column));
+        }
+        return placed;
+    }
+
+    /// <param name="stretch">The height is given, so the widgets share it instead of asking for their own.</param>
+    private Grid Arrange(List<Placed> part, int rows, bool stretch)
+    {
+        var grid = new Grid { ClipToBounds = true };
+        for (var i = 0; i < _view.Columns; i++) grid.ColumnDefinitions.Add(new(1, GridUnitType.Star));
+        for (var i = 0; i < rows; i++) grid.RowDefinitions.Add(new(stretch ? GridLength.Star : GridLength.Auto));
+        foreach (var (w, content, card, row, column) in part)
+        {
+            Grid.SetRow(card, row - part[0].Row);
             Grid.SetColumn(card, column);
             Grid.SetRowSpan(card, w.RowSpan);
             Grid.SetColumnSpan(card, w.ColumnSpan);
-            if (w.RowSpan > 1 && w.Type is WidgetType.Chart or WidgetType.Topology) card.MinHeight = 150 * w.RowSpan;
+            if (stretch) content.MinHeight = 0;
+            else if (w.RowSpan > 1 && w.Type is WidgetType.Chart or WidgetType.Topology) card.MinHeight = 150 * w.RowSpan;
+            if (content is Views.AlarmList alarms) alarms.Fill = stretch;
             grid.Children.Add(card);
-            (row, column) = (0, 0);
         }
-        for (var i = 0; i <= taken.Select(t => t.Row).DefaultIfEmpty().Max(); i++) grid.RowDefinitions.Add(new(GridLength.Auto));
-        Content = new ScrollViewer { Content = grid, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        return grid;
     }
 
     private static Control Create(AppState state, WidgetDef w) => w.Type switch
