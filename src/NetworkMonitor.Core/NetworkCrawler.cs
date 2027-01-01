@@ -95,7 +95,7 @@ public sealed class NetworkCrawler(
     public async Task<DiscoveryResult> RunAsync(IPAddress root, CancellationToken ct)
     {
         if (!IsAllowed(root))
-            throw new InvalidOperationException($"{root} is outside system.discovery.allowedNetworks.");
+            throw new InvalidOperationException($"{root} is not in a network that Discover may contact.");
 
         var frontier = new List<DiscoveredNode> { AddNode(root, null, null, null, null)! };
         while (frontier.Count > 0)
@@ -150,7 +150,7 @@ public sealed class NetworkCrawler(
         }
         if (!IsAllowed(address))
         {
-            node.Note = "Outside the allowed networks, so it was not contacted.";
+            node.Note = "Not contacted: its network is not allowed.";
             return null;
         }
         if (node.Depth > options.MaxDepth)

@@ -31,6 +31,7 @@ public sealed class DiscoveryRunner(ConfigStore config, NpgsqlDataSource db, IHo
     public string? Start(string deviceId, Actor actor)
     {
         if (CheckRoot(deviceId, config.Current) is { } problem) return problem;
+        if (!IsAllowed(deviceId, config.Current)) return $"{config.Current.Devices[deviceId].Address} is not in a network that Discover may contact. An administrator can allow it on the page of the device.";
         lock (_lock)
         {
             if (_status.Running) return "A discovery is already running.";
@@ -58,6 +59,9 @@ public sealed class DiscoveryRunner(ConfigStore config, NpgsqlDataSource db, IHo
         : root.Credential is null ? "This device has no SNMP credential."
         : !IPAddress.TryParse(root.Address, out _) ? "Discovery needs a device with an IP address."
         : null;
+
+    private static bool IsAllowed(string deviceId, ActiveConfig current) =>
+        NetworkRanges.Contains(current.System.Discovery.AllowedNetworks, current.Devices[deviceId].Address);
 
     private async Task RunManual(string root, Actor actor, CancellationToken ct)
     {
@@ -116,7 +120,7 @@ public sealed class DiscoveryRunner(ConfigStore config, NpgsqlDataSource db, IHo
     public void PortUp(string device)
     {
         var options = config.Current.System.Discovery;
-        if (!options.OnPortUp || CheckRoot(device, config.Current) is not null) return;
+        if (!options.OnPortUp || CheckRoot(device, config.Current) is not null || !IsAllowed(device, config.Current)) return;
         _ = Task.Run(async () =>
         {
             try
@@ -408,6 +412,13 @@ public sealed class DiscoveryRunner(ConfigStore config, NpgsqlDataSource db, IHo
         {
             if (d.Name == d.Address || d.Name.StartsWith("MAC ")) d.Name = NameOf(node);
             d.Address = address;
+            changed = true;
+        }
+
+        // Until it answers SNMP, a device may be known only by its address.
+        if (node.Identity is not null && d.Name == d.Address && NameOf(node) is { } name && name != d.Name && name != node.Key)
+        {
+            d.Name = name;
             changed = true;
         }
         if (node.Chassis is not null && !d.Attributes.ContainsKey(DiscoveryAttributes.Chassis))

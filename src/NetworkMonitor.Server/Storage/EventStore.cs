@@ -201,6 +201,7 @@ public sealed class EventStore(NpgsqlDataSource db)
             when 'alert-rule' then 'Alert saved: ' || {Name} when 'trap-rule' then 'Alert saved: ' || {Name} when 'pattern-rule' then 'Alert saved: ' || {Name}
             when 'remove-alert-rule' then 'Alert deleted: ' || {Name} when 'remove-trap-rule' then 'Alert deleted: ' || {Name}
             when 'remove-pattern-rule' then 'Alert deleted: ' || {Name}
+            when 'allow-network' then 'Discover may now contact ' || target when 'remove-network' then 'Discover may no longer contact ' || target
             when 'start-discovery' then 'Discovery started' when 'discovery' then 'Discovery updated the network' end
         """;
     private const string DeviceActions = "'device-settings', 'add-device', 'remove-device', 'approve-device', 'start-discovery', 'discovery'";

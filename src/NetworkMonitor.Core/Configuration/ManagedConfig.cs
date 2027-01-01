@@ -9,6 +9,9 @@ public sealed class ManagedState
     public Dictionary<string, TrapRuleDef> TrapRules { get; set; } = [];
     public Dictionary<string, PatternRuleDef> PatternRules { get; set; } = [];
     public Dictionary<string, LinkDef> Links { get; set; } = [];
+
+    /// <summary>Networks that an administrator allowed for discovery, besides those in the files.</summary>
+    public Dictionary<string, AllowedNetwork> AllowedNetworks { get; set; } = [];
 }
 
 public static class ManagedConfig
@@ -29,6 +32,9 @@ public static class ManagedConfig
         Add("alert rule", managed.AlarmRules.Values, config.AlarmRules, r => r.Id);
         Add("trap rule", managed.TrapRules.Values, config.TrapRules, r => r.Id);
         Add("combined alert", managed.PatternRules.Values, config.PatternRules, r => r.Id);
+
+        if (config.System is { } system)
+            system.Discovery.AllowedNetworks = [.. system.Discovery.AllowedNetworks.Union(managed.AllowedNetworks.Values.Select(n => n.Network))];
 
         for (var i = 0; i < config.Devices.Count; i++)
         {

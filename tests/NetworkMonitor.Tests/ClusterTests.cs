@@ -386,6 +386,24 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
         (await a.PutAsJsonAsync("api/devices/ups-01/settings", new DeviceOverride { Name = "Renamed UPS" }, NmsJson.Options, Ct)).EnsureSuccessStatusCode();
         await Eventually(async () => (await Now(b)).Devices.Single(d => d.Id == "ups-01").Name == "Renamed UPS", "new name on the other server");
 
+        // Discover refuses a network that is not allowed until an administrator allows it, which then counts on every server.
+        (await a.PostAsJsonAsync("api/devices", new DeviceDef { Id = "far", Name = "Far", Address = "203.0.113.9", Type = "auto", Credential = "sim-v2c", Enabled = false }, NmsJson.Options, Ct)).EnsureSuccessStatusCode();
+        var refused = await a.PostAsJsonAsync("api/discovery", new DiscoveryRequest("far"), Ct);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains("203.0.113.9 is not in a network", await refused.Content.ReadAsStringAsync(Ct));
+        (await a.PutAsJsonAsync("api/users/erik", new UserRequest("eriks-long-password", Role.Engineer, false), NmsJson.Options, Ct)).EnsureSuccessStatusCode();
+        using var erik = new HttpClient { BaseAddress = new(Urls[1]) };
+        await SignIn(erik, "erik", "eriks-long-password");
+        Assert.Equal(HttpStatusCode.Forbidden, (await erik.PostAsJsonAsync("api/discovery/networks", new AllowedNetwork("203.0.113.0/24"), Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await a.PostAsJsonAsync("api/discovery/networks", new AllowedNetwork("0.0.0.0/0"), Ct)).StatusCode);
+        (await a.PostAsJsonAsync("api/discovery/networks", new AllowedNetwork("203.0.113.9/24"), Ct)).EnsureSuccessStatusCode();
+        async Task<UiConfig> ConfigOf(HttpClient client) => (await client.GetFromJsonAsync<UiConfig>("api/config", NmsJson.Options, Ct))!;
+        await Eventually(async () => (await ConfigOf(b)).AllowedNetworks.SequenceEqual(["127.0.0.0/8", "203.0.113.0/24"]), "network allowed on the other server");
+        (await b.DeleteAsync("api/discovery/networks?network=203.0.113.0%2F24", Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await b.DeleteAsync("api/discovery/networks?network=127.0.0.0%2F8", Ct)).StatusCode);
+        await Eventually(async () => (await ConfigOf(a)).AllowedNetworks.Count == 1, "network removed again");
+        (await a.DeleteAsync("api/devices/far", Ct)).EnsureSuccessStatusCode();
+
         // Discovery from the first switch adds the camera and draws all links.
         (await a.PostAsJsonAsync("api/discovery", new DiscoveryRequest("sw-01"), Ct)).EnsureSuccessStatusCode();
         await Eventually(async () => (await a.GetFromJsonAsync<DiscoveryStatus>("api/discovery", NmsJson.Options, Ct)) is { Running: false }, "discovery finished", 60);

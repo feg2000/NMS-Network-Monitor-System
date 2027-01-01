@@ -94,7 +94,8 @@ Copy the [`config`](../config) folder to every server, for example to `C:\Networ
 these in `system.yaml`:
 
 - `credentials`: how to sign in to your devices. Keep passwords out of the file with `${env:NAME}` or `${file:path}`.
-- `discovery.allowedNetworks`: the only networks that may be contacted. The standard file allows all private addresses.
+- `discovery.allowedNetworks`: the networks that Discover may contact. The standard file allows all private addresses, so
+  narrow it if you can. Administrators can allow more in the app.
 - `discovery.addDevices`: `review` if an engineer should approve new devices first.
 
 Email and webhook alerts are in `alarms.yaml`. See [Configuration](configuration.md) for everything else.
