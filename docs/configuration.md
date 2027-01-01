@@ -39,7 +39,7 @@ does not get the main alarm. This needs known links, so run Discover first.
 A condition can count: with `times: 4` and `withinMinutes: 60` it has to become true four times within an hour. Trap
 rules can count in the same way. An alarm from a trap that no other trap clears ends when someone acknowledges it.
 
-When a problem ends by itself, its alarm moves to **Recovered, not yet acknowledged** and stays there until someone
+When a problem ends by itself, its alarm moves to **Recovered** and stays there until someone
 acknowledges it, so that nobody overlooks a device that fails every night. If it comes back before that, the list shows
 how often it happened. With `keepClearedUntilAcknowledged: false` under `system.alarms`, recovered alarms disappear at
 once and are only listed under **Events**.
@@ -132,6 +132,11 @@ In the network diagram, a link is green when it is up, red when the device or po
 its state is unknown. The labels are port names; set `showPorts: false` on a `topology` widget to hide them. A dashed
 link closes a loop, so it is a second path. The app does not know which path the switches are currently using. Devices
 without a known cable are in a row below the network.
+
+Drag the handle between two parts of a page to change their heights, and double-click it for the standard size. The app
+remembers this for each person on their own computer. The standard size comes from `rowSpan`.
+
+The button above the menu reduces it to icons. `icon` on a view chooses another one from `icons.yaml`.
 
 ## Size
 

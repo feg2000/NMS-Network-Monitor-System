@@ -15,6 +15,7 @@ public sealed class AppState(INmsClient client, Role role)
 
     public INmsClient Client => client;
     public Role Role => role;
+    public Controls.PaneSizes Panes { get; init; } = new();
 
     /// <summary>Signed in with a company account, so there is no password here to change.</summary>
     public bool CompanyAccount { get; init; }

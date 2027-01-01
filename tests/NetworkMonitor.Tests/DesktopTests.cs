@@ -90,7 +90,7 @@ public class DesktopTests
             Views =
             [
                 new() { Id = "overview", Widgets = [new() { Type = WidgetType.DeviceOverview, ColumnSpan = 4, TileMetrics = ["speed"] }] },
-                new() { Id = "events", Type = ViewType.Events },
+                new() { Id = "events", Name = "events", Type = ViewType.Events },
                 new() { Id = "network", Columns = 1, Widgets = [new() { Type = WidgetType.Topology, RowSpan = 3 }] },
             ],
         };
@@ -135,7 +135,7 @@ public class DesktopTests
 
     private static void Press(Window window, string text)
     {
-        var button = window.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == text);
+        var button = window.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == text || AutomationProperties.GetName(b) == text);
         button.BringIntoView();
         Draw(window);
         Click(window, button, new(button.Bounds.Width / 2, button.Bounds.Height / 2));
@@ -397,7 +397,29 @@ public class DesktopTests
 
     [Fact]
     public Task OnlyAdministratorsSeeTheAccounts() => Run((window, _, _) =>
-        Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "Accounts"));
+        
+    {
+        var names = window.GetVisualDescendants().OfType<Button>().Select(AutomationProperties.GetName).ToList();
+        Assert.Contains("events", names);
+        Assert.DoesNotContain("Accounts", names);
+    });
+
+    [Fact]
+    public Task TheMenuCanBeReducedToIcons() => Run((window, shell, _) =>
+    {
+        double Left() => shell.Screen!.TranslatePoint(default, window)!.Value.X;
+        bool Shown(string text) => window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text && t.IsEffectivelyVisible);
+        var before = Left();
+        Assert.True(Shown("events"));
+        Press(window, "Hide the menu");
+        Assert.True(Left() < before - 100);
+        Assert.False(Shown("events"));
+        Press(window, "events");
+        Assert.IsType<EventsPage>(shell.Screen);
+        Press(window, "Show the menu");
+        Assert.Equal(before, Left());
+        Assert.True(Shown("events"));
+    });
 
     private static (AppState State, TopologyDiagram Diagram, Window Window) Diagram(IEnumerable<string> devices, params (string From, string To)[] links)
     {
@@ -449,12 +471,66 @@ public class DesktopTests
         Draw(window);
 
         double Y(string text) => window.GetVisualDescendants().OfType<TextBlock>().First(t => (t.Inlines is { Count: > 0 } runs ? string.Concat(runs.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text)) : t.Text)?.Contains(text) == true).TranslatePoint(default, window)!.Value.Y;
-        Assert.True(Y("Active now (1)") < Y("still broken") && Y("still broken") < Y("Recovered, not yet acknowledged (2)") && Y("Recovered, not yet acknowledged (2)") < Y("short problem"));
+        Assert.True(Y("Active alarms") < Y("still broken") && Y("still broken") < Y("These ended by themselves") && Y("These ended by themselves") < Y("short problem"));
         Assert.Equal(Y("after 45 s"), Y("short problem") + 20, 15.0);
         Assert.Equal(Y("Happened 6 times since"), Y("keeps coming back") + 20, 15.0);
-        Press(window, "Acknowledge all recovered");
+        Press(window, "Acknowledge all 2");
         Assert.Equal(new[] { once.Id, often.Id }.Order(), client.Acknowledged.Order());
         window.Close();
+    });
+
+    [Fact]
+    public Task ThePartsOfAPageCanBeResizedAndStayThatWay() => Run((_, _, _) =>
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"nms-panes-{Guid.NewGuid():N}", "panes.json");
+        var config = new UiConfig { Version = "1", SystemName = "" };
+        var view = new ViewDef { Id = "overview", Columns = 4, Widgets = [new() { Type = WidgetType.Topology, ColumnSpan = 4, RowSpan = 4 }, new() { Type = WidgetType.AlarmList, ColumnSpan = 4 }] };
+        Window Open()
+        {
+            var state = new AppState(new FakeClient(config), Role.Operator) { Panes = new(file) };   // as after a restart
+            state.SetConfig(config);
+            state.Apply(new() { Node = "n", ConfigVersion = "1", Full = true, Devices = [], Alarms = [] });
+            var opened = new Window { Width = 1000, Height = 1000, Content = new Dashboard(state, view) };
+            opened.Show();
+            Draw(opened);
+            return opened;
+        }
+        double Height<T>(Window w) where T : Control => w.GetVisualDescendants().OfType<T>().Single().Bounds.Height;
+        Control Handle(Window w) => w.GetVisualDescendants().OfType<Control>().Single(c => AutomationProperties.GetName(c) == "Resize");
+        void Drag(Window w, double by)
+        {
+            var from = Handle(w).TranslatePoint(new(300, 5), w)!.Value;
+            w.MouseMove(from);
+            w.MouseDown(from, MouseButton.Left);
+            w.MouseMove(from + new Point(0, by / 2));
+            w.MouseMove(from + new Point(0, by));
+            w.MouseUp(from + new Point(0, by), MouseButton.Left);
+            Draw(w);
+        }
+
+        var window = Open();
+        var (diagram, alarms) = (Height<TopologyDiagram>(window), Height<AlarmList>(window));
+        Assert.True(window.GetVisualDescendants().OfType<ScrollViewer>().First().Extent.Height <= 1000);   // the alarms fill the rest, without scrolling
+        Drag(window, -250);
+        Assert.Equal((diagram - 250, alarms + 250), (Height<TopologyDiagram>(window), Height<AlarmList>(window)));
+        Drag(window, -900);
+        Assert.InRange(Height<TopologyDiagram>(window), 50, PaneStack.Least);   // never gone
+        Drag(window, 200);
+        var wanted = Height<TopologyDiagram>(window);
+        window.Close();
+
+        window = Open();
+        Assert.Equal(wanted, Height<TopologyDiagram>(window));
+        var at = Handle(window).TranslatePoint(new(300, 5), window)!.Value;
+        for (var i = 0; i < 2; i++)
+        {
+            window.MouseDown(at, MouseButton.Left);
+            window.MouseUp(at, MouseButton.Left);
+        }
+        Draw(window);
+        Assert.Equal(diagram, Height<TopologyDiagram>(window));
+        window.Close();
+        Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
     });
 
     [Fact]

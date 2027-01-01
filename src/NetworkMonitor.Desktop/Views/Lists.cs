@@ -13,7 +13,7 @@ namespace NetworkMonitor.Desktop.Views;
 /// <summary>Alarms that are active, and below them those that recovered but that nobody has acknowledged yet. Side effects of a larger outage are hidden unless asked for.</summary>
 public sealed class AlarmList : UserControl, ILive
 {
-    private sealed record Heading(string Text, List<Guid> Recovered);
+    private sealed record Heading(string Text, string Hint, int Count, IBrush Color, List<Guid> Recovered);
 
     private readonly AppState _state;
     private readonly MatchDef _match;
@@ -27,16 +27,23 @@ public sealed class AlarmList : UserControl, ILive
     {
         (_state, _match) = (state, match);
         _list.ItemTemplate = new FuncDataTemplate<object>((item, _) => item switch { Alarm a => Line(a), Heading h => Title(h), _ => new Panel() });
+        _list.ContainerPrepared += (_, e) => e.Container.SetValue(PaddingProperty, e.Index < _list.ItemCount && _list.Items[e.Index] is Heading ? new(0, e.Index == 0 ? 0 : 14, 0, 4) : new Thickness(12, 5));
+        _list.SelectionChanged += (_, _) => { if (_list.SelectedItem is Heading) _list.SelectedItem = null; };
         var dock = new DockPanel();
         var top = compact ? new StackPanel() : Ui.Row(_showSuppressed);
+        if (!compact) top.Margin = new(4, 0, 0, 8);
         _showSuppressed.IsCheckedChanged += (_, _) => Refresh();
         DockPanel.SetDock(top, Dock.Top);
         DockPanel.SetDock(_note, Dock.Bottom);
+        _note.PropertyChanged += (_, e) => { if (e.Property == TextBlock.TextProperty) _note.IsVisible = _note.Text is { Length: > 0 }; };
         dock.Children.AddRange([top, _note, _list]);
-        if (compact) _list.MaxHeight = 260;
+        if (compact) Fill = false;
         Content = dock;
         Refresh();
     }
+
+    /// <summary>Whether the list takes all the height it gets, or only what it needs up to a limit.</summary>
+    public bool Fill { set => _list.MaxHeight = value ? double.PositiveInfinity : 340; }
 
     public void Refresh()
     {
@@ -48,27 +55,45 @@ public sealed class AlarmList : UserControl, ILive
             .ThenByDescending(a => _state.Rank(a.Severity)).ThenByDescending(a => a.RaisedAt).ToList();
         _note.Text = alarms.Count == 0 ? "No open alarms." + (hidden > 0 ? $" {hidden} side effects are hidden." : "")
             : hidden > 0 ? $"{hidden} side effects of these alarms are hidden." : "";
+        DockPanel.SetDock(_note, alarms.Count == 0 ? Dock.Top : Dock.Bottom);
         var related = _state.Alarms.Where(a => a.PartOf is not null).GroupBy(a => a.PartOf!.Value).ToDictionary(g => g.Key, g => g.Count());
         if (alarms.SequenceEqual(_shown) && related.Count == _related.Count && related.All(r => _related.GetValueOrDefault(r.Key) == r.Value)) return;
         (_shown, _related) = (alarms, related);
         List<Alarm> active = [.. alarms.Where(a => a.ClearedAt is null)], recovered = [.. alarms.Where(a => a.ClearedAt is not null)];
         List<object> items = [];
-        if (active.Count > 0) items.AddRange([new Heading($"Active now ({active.Count})", []), .. active]);
-        if (recovered.Count > 0) items.AddRange([new Heading($"Recovered, not yet acknowledged ({recovered.Count})", [.. recovered.Select(a => a.Id)]), .. recovered]);
+        if (active.Count > 0) items.AddRange([new Heading("Active alarms", "", active.Count, _state.SeverityBrush(active.MaxBy(a => _state.Rank(a.Severity))!.Severity), []), .. active]);
+        if (recovered.Count > 0) items.AddRange([new Heading("Recovered", "These ended by themselves. Acknowledge them once you have seen them.", recovered.Count, Palette.Ok, [.. recovered.Select(a => a.Id)]), .. recovered]);
         _list.ItemsSource = null;
         _list.ItemsSource = items;
     }
 
+    /// <summary>A bar across the list, in the colour of the worst alarm below it.</summary>
     private Control Title(Heading h)
     {
-        var row = Ui.Row(Ui.Text(h.Text, 14, Palette.Muted, bold: true));
-        row.MinHeight = 30;
+        var count = new Border
+        {
+            Background = h.Color, CornerRadius = new(10), MinWidth = 24, Height = 20, Padding = new(7, 0), VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = $"{h.Count}", FontSize = 12, FontWeight = FontWeight.Bold, Foreground = h.Color is ISolidColorBrush b ? Contrast(b.Color.ToString()) : Brushes.White,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        var bar = new DockPanel { MinHeight = 30 };
 
         // Only what is on the screen: an alarm that recovers in this moment has not been seen yet.
         if (h.Recovered.Count > 1 && _state.Role >= Role.Operator)
-            row.Children.Add(Ui.Button("Acknowledge all recovered", async () =>
-                await AppState.Try(() => _state.Client.AcknowledgeAsync(h.Recovered), message => _note.Text = message)));
-        return row;
+        {
+            var all = Ui.Button($"Acknowledge all {h.Recovered.Count}", async () =>
+                await AppState.Try(() => _state.Client.AcknowledgeAsync(h.Recovered), message => _note.Text = message), primary: true);
+            DockPanel.SetDock(all, Dock.Right);
+            bar.Children.Add(all);
+        }
+        bar.Children.Add(Ui.Row(Ui.Text(h.Text, 15, bold: true), count, Ui.Text(h.Hint, 12, Palette.Muted)));
+        return new Border
+        {
+            Background = Palette.PanelLight, BorderBrush = h.Color, BorderThickness = new(4, 0, 0, 0), CornerRadius = new(4), Padding = new(12, 5), Child = bar,
+        };
     }
 
     private Control Line(Alarm a)
