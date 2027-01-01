@@ -6,6 +6,8 @@
   webhook like for any other alarm. It works without changing your configuration files. A server that is stopped normally
   causes no alarm.
 - An administrator can remove a server that will not come back.
+- **Fixed:** the demo now and then did not start, because its database used a port that the system also hands out. It now uses
+  25432.
 
 **Updating:** make a backup of the database first. Then replace the program files on every server and computer, and keep your
 configuration. The first server that starts updates the database; after that, older servers can no longer start with it. See

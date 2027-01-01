@@ -7,7 +7,7 @@ administrator rights.
 
 - Windows 10 or 11, or 64-bit Linux with a desktop
 - An internet connection the first time, for a portable PostgreSQL
-- Free TCP ports 5080, 5081 and 55432
+- Free TCP ports 5080, 5081 and 25432
 
 ## Start on Windows
 
