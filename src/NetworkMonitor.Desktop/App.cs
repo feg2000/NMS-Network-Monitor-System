@@ -7,6 +7,7 @@ using Avalonia.Controls.Notifications;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
@@ -45,6 +46,7 @@ public sealed class MainWindow : Window
     {
         _settings = settings;
         Title = "Network Monitor";
+        Icon = new(AssetLoader.Open(new("avares://NetworkMonitor.Desktop/icon.ico")));
         (Width, Height, MinWidth, MinHeight) = (1440, 900, 1000, 640);
         Background = Palette.Background;
         FontFamily = new("fonts:Inter#Inter, $Default");
@@ -73,8 +75,9 @@ public sealed class MainWindow : Window
             await AppState.Try(async () =>
             {
                 await login();
-                var state = new AppState(client, client.Session!.Role) { CompanyAccount = client.Session.Company, Panes = new(PaneSizes.DefaultFile) };
+                var state = new AppState(client, client.Session!.Role) { User = client.Session.Name, CompanyAccount = client.Session.Company, Panes = new(PaneSizes.DefaultFile) };
                 state.SetConfig(await client.GetConfigAsync());
+                await AppState.Try(state.LoadDashboardsAsync, _ => { });   // monitoring works without them, too
                 ShowMain(client, state);
             }, text => problem.Text = text);
             button.IsEnabled = company.IsEnabled = true;
@@ -155,6 +158,7 @@ public sealed class MainWindow : Window
                         if (update.ConfigVersion != state.Config.Version)
                             await AppState.Try(async () => state.SetConfig(await client.GetConfigAsync()), _ => { });
                         state.Apply(update);
+                        await state.FollowDashboardsAsync();
                     }), stream.Token);
                 }
                 catch (ApiException ex)
@@ -176,7 +180,8 @@ public sealed class Shell : UserControl
 {
     private readonly AppState _state;
     private readonly string _user;
-    private readonly StackPanel _menu = new() { Spacing = 2, Margin = new(8) };
+    private readonly StackPanel _menu = new() { Spacing = 2, Margin = new(8) }, _pages = new() { Spacing = 2 };
+    private readonly DragOrder _order;
     private readonly ContentControl _screen = new() { Margin = new(8), HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly StackPanel _counts = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly TextBlock _title = Ui.Text("", 18, bold: true), _link = Ui.Text("", 12, Palette.Muted), _warning = Ui.Text("", 13, Brushes.White);
@@ -188,6 +193,7 @@ public sealed class Shell : UserControl
     public Shell(AppState state, string user, string startView, Func<Task> signOut)
     {
         (_state, _user) = (state, user);
+        _order = new(_pages, () => SetPageOrder([.. _pages.Children.Select(c => (string)c.Tag!)]));
         state.OpenDevice = OpenDevice;
         state.OpenEvents = OpenEvents;
         state.OpenAlert = OpenAlert;
@@ -211,7 +217,8 @@ public sealed class Shell : UserControl
 
         state.Updated += Refresh;
         state.ConfigChanged += () => Rebuild();
-        _view = state.Config.Views.Any(v => v.Id == startView) ? startView : state.Config.Views.FirstOrDefault()?.Id ?? "";
+        state.DashboardsChanged += FollowDashboards;
+        _view = state.Config.Views.Any(v => v.Id == startView) || Saved(startView) is not null ? startView : FirstView;
         Rebuild();
         Refresh();
     }
@@ -228,26 +235,119 @@ public sealed class Shell : UserControl
         BuildMenu();
 
         // An open settings form is kept, so a colleague's change does not erase what is being typed.
-        if (_device is null) OpenView(_view);
+        if (_device is null && _screen.Content is not DashboardPage { IsEditing: true }) OpenView(_view);
     }
 
-    private const string MenuPane = "menu";
+    private string FirstView => _state.Config.Views.FirstOrDefault()?.Id ?? "";
+    private SavedDashboard? Saved(string id) => _state.Dashboards.FirstOrDefault(d => d.Id.ToString() == id);
+
+    /// <summary>A page that a colleague changed or deleted is shown as it is now, unless someone is working on it here.</summary>
+    private void FollowDashboards()
+    {
+        BuildMenu();
+        if (_device is null && _screen.Content is DashboardPage { IsEditing: false } page && Saved(page.Id.ToString())?.Version != page.Version) OpenView(_view);
+    }
+
+    private void OpenDashboard(SavedDashboard saved, bool edit)
+    {
+        (_view, _device) = (saved.Id.ToString(), null);
+        BuildMenu();
+        _screen.Content = new DashboardPage(_state, saved, edit, view => SetWatch(Watching(view)), id => OpenView(id ?? FirstView));
+    }
+
+    private void NewDashboard() => Show(NewPlace, new DashboardForm(_state, null, async wanted =>
+    {
+        if (wanted is null)
+        {
+            OpenView(_view);
+            return null;
+        }
+        string? problem = null;
+        try
+        {
+            await _state.Client.SaveDashboardAsync(wanted);
+            await _state.LoadDashboardsAsync();
+        }
+        catch (ApiException ex) { problem = ex.Message; }
+        if (problem is null && Saved(wanted.Id.ToString()) is { } saved) OpenDashboard(saved, edit: true);
+        return problem;
+    }));
+
+    private const string MenuPane = "menu", Line = "|";
+
+    // A window with a panel at its left, and an arrow that shows where the edge of the panel will go.
+    private const string SidePanel = "M1 3 H23 V21 H1 Z M3 5 V19 H7.5 V5 Z M9.5 5 V19 H21 V5 Z ",
+        ToLeft = "M16.5 7.5 L18 9 L15 12 L18 15 L16.5 16.5 L12 12 Z", ToRight = "M14 7.5 L12.5 9 L15.5 12 L12.5 15 L14 16.5 L18.5 12 Z";
     private bool IsNarrow => _state.Panes[MenuPane] is not null;
 
     private void BuildMenu()
     {
         _side.Width = IsNarrow ? 58 : 190;
         _menu.Children.Clear();
-        _menu.Children.Add(MenuButton(IsNarrow ? "Show the menu" : "Hide the menu", "M3 5 H21 V7.5 H3 Z M3 10.75 H21 V13.25 H3 Z M3 16.5 H21 V19 H3 Z", false, () =>
+        _menu.Children.Add(MenuButton(IsNarrow ? "Show the menu" : "Hide the menu", SidePanel + (IsNarrow ? ToRight : ToLeft), false, () =>
         {
             _state.Panes.Set(MenuPane, IsNarrow ? null : 1);
             BuildMenu();
         }, showName: false));
-        foreach (var view in _state.Config.Views)
-            _menu.Children.Add(MenuButton(view.Name, _state.Config.Icons.GetValueOrDefault(view.Icon) ?? IconOf(view.Type), view.Id == _view && _device is null, () => OpenView(view.Id), !IsNarrow));
-        if (_state.Role == Role.Admin)
-            _menu.Children.Add(MenuButton("Accounts", "M12 3 A4.5 4.5 0 1 0 12.01 3 Z M3 21 C3 16 7 14 12 14 C17 14 21 16 21 21 Z", _device == AccountsPlace,
-                () => Show(AccountsPlace, new AccountsPage(_state, _user)), !IsNarrow));
+        _pages.Children.Clear();
+        _menu.Children.Add(_pages);
+        foreach (var id in PageOrder())
+        {
+            if (id == Line)
+            {
+                _pages.Children.Add(Separator(id));
+                continue;
+            }
+            var view = _state.Config.Views.FirstOrDefault(v => v.Id == id);
+            var button = view is null
+                ? MenuButton(Saved(id)!.Name, IconOf(ViewType.Dashboard), id == _view && _device is null, () => OpenView(id), !IsNarrow)
+                : MenuButton(view.Name, _state.Config.Icons.GetValueOrDefault(view.Icon) ?? IconOf(view.Type), id == _view && _device is null, () => OpenView(id), !IsNarrow);
+            button.Tag = id;
+            button.ContextMenu = new() { ItemsSource = new[] { Item("Move up", () => MovePage(id, -1)), Item("Move down", () => MovePage(id, 1)), Item("Standard order", () => SetPageOrder([])) } };
+            _order.Attach(button);
+            _pages.Children.Add(button);
+        }
+        _menu.Children.Add(MenuButton("New dashboard", "M10.5 4 H13.5 V10.5 H20 V13.5 H13.5 V20 H10.5 V13.5 H4 V10.5 H10.5 Z", _device == NewPlace, NewDashboard, !IsNarrow));
+        if (_state.Role != Role.Admin) return;
+        _menu.Children.Add(Separator(null));
+        _menu.Children.Add(MenuButton("Accounts", "M12 3 A4.5 4.5 0 1 0 12.01 3 Z M3 21 C3 16 7 14 12 14 C17 14 21 16 21 21 Z", _device == AccountsPlace,
+            () => Show(AccountsPlace, new AccountsPage(_state, _user)), !IsNarrow));
+    }
+
+    private static Border Separator(string? id) => new() { Height = 1, Background = Palette.Line, Margin = new(8, 6), Tag = id };
+    private static MenuItem Item(string name, Action action)
+    {
+        var item = new MenuItem { Header = name };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    /// <summary>Ids of the pages as they are in the menu, with the line between the standard pages and the others.</summary>
+    private List<string> PageOrder()
+    {
+        List<string> views = [.. _state.Config.Views.Select(v => v.Id)], own = [.. _state.Dashboards.Select(d => d.Id.ToString())];
+        List<string> order = [.. _state.Panes.Order(MenuPane).Where(id => id == Line || views.Contains(id) || own.Contains(id))];
+
+        // Pages that are new since someone arranged the menu.
+        if (!order.Contains(Line)) order.Add(Line);
+        foreach (var id in views.Except(order).ToList()) order.Insert(order.IndexOf(Line), id);
+        order.AddRange(own.Except(order).ToList());
+        return order;
+    }
+
+    private void SetPageOrder(List<string> order)
+    {
+        _state.Panes.SetOrder(MenuPane, order);
+        BuildMenu();
+    }
+
+    private void MovePage(string id, int by)
+    {
+        var order = PageOrder();
+        var (from, to) = (order.IndexOf(id), order.IndexOf(id) + by);
+        if (from < 0 || to < 0 || to >= order.Count) return;
+        (order[from], order[to]) = (order[to], order[from]);
+        SetPageOrder(order);
     }
 
     private static string IconOf(ViewType type) => type switch
@@ -266,7 +366,12 @@ public sealed class Shell : UserControl
         catch (Exception) { }   // a mistake in the configuration must not hide the menu
         var content = Ui.Row(new PathIcon { Data = shape, Width = 17, Height = 17, Foreground = isCurrent ? Palette.Accent : Palette.Muted });
         content.Spacing = 12;
-        if (showName) content.Children.Add(Ui.Text(name, 14));
+        if (showName)
+        {
+            var text = Ui.Text(name, 14);
+            (text.MaxWidth, text.TextWrapping, text.TextTrimming) = (126, TextWrapping.NoWrap, TextTrimming.CharacterEllipsis);
+            content.Children.Add(text);
+        }
         var button = new Button
         {
             Content = content, Padding = new(12, 9), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
@@ -274,13 +379,13 @@ public sealed class Shell : UserControl
         };
         button.Click += (_, _) => action();
         Avalonia.Automation.AutomationProperties.SetName(button, name);
-        if (showName) return button;
+        if (showName && name.Length < 16) return button;
         ToolTip.SetTip(button, name);
         ToolTip.SetPlacement(button, PlacementMode.Right);
         return button;
     }
 
-    private const string AccountsPlace = "/accounts";
+    private const string AccountsPlace = "/accounts", NewPlace = "/new-dashboard";
 
     /// <summary>Shows a page that is not in the configuration. It stays open when a colleague changes that.</summary>
     private void Show(string place, Control page)
@@ -293,16 +398,15 @@ public sealed class Shell : UserControl
 
     public void OpenView(string id)
     {
-        if (_state.Config.Views.FirstOrDefault(v => v.Id == id) is not { } view) return;
-        (_view, _device) = (id, null);
-        BuildMenu();
-        SetWatch(new()
+        if (Saved(id) is { } saved)
         {
-            Metrics = [.. view.Widgets.SelectMany(w => w.TileMetrics.Append(w.Metric ?? "")).Concat(view.Vehicles.Select(v => v.PositionMetric))
-                .Concat(view.Widgets.Any(w => w.Type == WidgetType.Topology)
-                    ? _state.Config.DeviceTypes.SelectMany(t => t.Metrics).Where(m => m is { Kind: MetricKind.State, Table: true }).Select(m => m.Id) : [])
-                .Where(m => m.Length > 0).Distinct()],
-        });
+            OpenDashboard(saved, edit: false);
+            return;
+        }
+        if ((_state.Config.Views.FirstOrDefault(v => v.Id == id) ?? _state.Config.Views.FirstOrDefault()) is not { } view) return;
+        (_view, _device) = (view.Id, null);
+        BuildMenu();
+        SetWatch(Watching(view));
         _screen.Content = view.Type switch
         {
             ViewType.Map => new SystemMap(_state, view),
@@ -312,6 +416,15 @@ public sealed class Shell : UserControl
             _ => new Dashboard(_state, view),
         };
     }
+
+    /// <summary>The readings that a page shows.</summary>
+    private WatchRequest Watching(ViewDef view) => new()
+    {
+        Metrics = [.. view.Widgets.SelectMany(w => w.TileMetrics.Append(w.Metric ?? "")).Concat(view.Vehicles.Select(v => v.PositionMetric))
+            .Concat(view.Widgets.Any(w => w.Type == WidgetType.Topology)
+                ? _state.Config.DeviceTypes.SelectMany(t => t.Metrics).Where(m => m is { Kind: MetricKind.State, Table: true }).Select(m => m.Id) : [])
+            .Where(m => m.Length > 0).Distinct()],
+    };
 
     public void OpenDevice(string id)
     {

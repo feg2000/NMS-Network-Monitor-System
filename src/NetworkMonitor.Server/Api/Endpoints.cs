@@ -14,7 +14,7 @@ namespace NetworkMonitor.Server.Api;
 
 public static class Endpoints
 {
-    private const string UserItem = "nms-user", TokenItem = "nms-token";
+    private const string UserItem = "nms-user", TokenItem = "nms-token", RoleItem = "nms-role";
 
     /// <summary>Marks the least role that may call an endpoint.</summary>
     private sealed record Requires(Role Role);
@@ -53,6 +53,7 @@ public static class Endpoints
             }
             http.Items[UserItem] = user.Name;
             http.Items[TokenItem] = token;
+            http.Items[RoleItem] = user.Role;
             allowed = true;
         }
 
@@ -86,6 +87,14 @@ public static class Endpoints
 
         app.MapGet("/api/config", (ConfigStore config) => Results.Json(config.Current.ForScreens(), NmsJson.Options)).For(Role.Viewer);
         app.MapPost("/api/live", StreamLive).For(Role.Viewer);
+
+        // Viewers may make their own pages, too. The store decides what each person may see and change.
+        app.MapGet("/api/dashboards", async (DashboardStore dashboards, HttpContext http) =>
+            Results.Json(await dashboards.ListAsync(http.Actor().Name, http.RequestAborted), NmsJson.Options)).For(Role.Viewer);
+        app.MapPut("/api/dashboards/{id:guid}", async (Guid id, SavedDashboard wanted, DashboardStore dashboards, HttpContext http) =>
+            Outcome(await dashboards.SaveAsync(wanted with { Id = id }, (Role)http.Items[RoleItem]!, http.Actor(), http.RequestAborted))).For(Role.Viewer);
+        app.MapDelete("/api/dashboards/{id:guid}", async (Guid id, DashboardStore dashboards, HttpContext http) =>
+            Outcome(await dashboards.DeleteAsync(id, (Role)http.Items[RoleItem]!, http.Actor(), http.RequestAborted))).For(Role.Viewer);
 
         app.MapGet("/api/history", async (string metric, string devices, double minutes, HistoryStore history, HttpContext http) =>
         {
@@ -265,6 +274,9 @@ public static class Endpoints
 
     private static IResult Outcome(List<string> problems) =>
         problems.Count == 0 ? Results.NoContent() : Results.Problem(string.Join('\n', problems), statusCode: 400);
+
+    private static IResult Outcome(Refusal? refusal) =>
+        refusal is null ? Results.NoContent() : Results.Problem(refusal.Message, statusCode: refusal.Status);
 
     private static async Task Stream(HttpContext http, IHostApplicationLifetime lifetime, Func<bool, Task<LiveUpdate?>> next)
     {

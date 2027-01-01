@@ -53,6 +53,9 @@ public interface INmsClient
     Task SaveUserAsync(string name, UserRequest user);
     Task DeleteUserAsync(string name);
     Task ChangePasswordAsync(PasswordChange change);
+    Task<List<SavedDashboard>> GetDashboardsAsync();
+    Task SaveDashboardAsync(SavedDashboard dashboard);
+    Task DeleteDashboardAsync(Guid dashboard);
 }
 
 public sealed record HistoryPointView(DateTimeOffset Time, double Min, double Avg, double Max);
@@ -151,6 +154,10 @@ public sealed class NmsClient : INmsClient
     public Task SaveUserAsync(string name, UserRequest user) => Do(HttpMethod.Put, $"api/users/{Uri.EscapeDataString(name)}", user);
     public Task DeleteUserAsync(string name) => Do(HttpMethod.Delete, $"api/users/{Uri.EscapeDataString(name)}");
     public Task ChangePasswordAsync(PasswordChange change) => Do(HttpMethod.Post, "api/password", change);
+
+    public Task<List<SavedDashboard>> GetDashboardsAsync() => Get<List<SavedDashboard>>("api/dashboards");
+    public Task SaveDashboardAsync(SavedDashboard dashboard) => Do(HttpMethod.Put, $"api/dashboards/{dashboard.Id}", dashboard);
+    public Task DeleteDashboardAsync(Guid dashboard) => Do(HttpMethod.Delete, $"api/dashboards/{dashboard}");
 
     public Task<UiConfig> GetConfigAsync() => Get<UiConfig>("api/config");
     public Task<List<HistorySeriesView>> GetHistoryAsync(string metric, IEnumerable<string> devices, double minutes) =>

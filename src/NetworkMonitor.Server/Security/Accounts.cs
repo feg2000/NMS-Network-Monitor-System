@@ -202,6 +202,10 @@ public sealed class Accounts(NpgsqlDataSource db, ServerOptions options, ILogger
         if (name == actor.Name) return "You cannot delete your own account.";
         await using var connection = await db.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
+
+        // What this person shared stays. What only they could see goes with them.
+        await using (var own = new NpgsqlCommand("delete from dashboards where not shared and owner_id = (select id from users where name = $1)", connection) { Parameters = { new() { Value = name } } })
+            await own.ExecuteNonQueryAsync(ct);
         await using (var delete = new NpgsqlCommand("delete from users where name = $1", connection) { Parameters = { new() { Value = name } } })
             if (await delete.ExecuteNonQueryAsync(ct) == 0) return "This account does not exist.";
         if (await AdminMissing(connection, ct) is { } missing) return missing;

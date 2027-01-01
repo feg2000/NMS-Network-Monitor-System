@@ -89,7 +89,11 @@ public sealed class AlarmList : UserControl, ILive
             DockPanel.SetDock(all, Dock.Right);
             bar.Children.Add(all);
         }
-        bar.Children.Add(Ui.Row(Ui.Text(h.Text, 15, bold: true), count, Ui.Text(h.Hint, 12, Palette.Muted)));
+        var title = Ui.Row(Ui.Text(h.Text, 15, bold: true), count);
+        DockPanel.SetDock(title, Dock.Left);
+        var hint = Ui.Text(h.Hint, 12, Palette.Muted);
+        (hint.Margin, hint.TextWrapping, hint.TextTrimming) = (new(8, 0), TextWrapping.NoWrap, TextTrimming.CharacterEllipsis);   // in a narrow pane
+        bar.Children.AddRange([title, hint]);
         return new Border
         {
             Background = Palette.PanelLight, BorderBrush = h.Color, BorderThickness = new(4, 0, 0, 0), CornerRadius = new(4), Padding = new(12, 5), Child = bar,

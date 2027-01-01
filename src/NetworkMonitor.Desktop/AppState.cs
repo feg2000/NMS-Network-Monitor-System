@@ -15,6 +15,7 @@ public sealed class AppState(INmsClient client, Role role)
 
     public INmsClient Client => client;
     public Role Role => role;
+    public string User { get; init; } = "";
     public Controls.PaneSizes Panes { get; init; } = new();
 
     /// <summary>Signed in with a company account, so there is no password here to change.</summary>
@@ -24,6 +25,11 @@ public sealed class AppState(INmsClient client, Role role)
     public List<Alarm> Alarms { get; private set; } = [];
     public LiveUpdate? Last { get; private set; }
     public bool Linked { get; private set; }
+
+    /// <summary>Pages that this person made or that someone shared.</summary>
+    public List<SavedDashboard> Dashboards { get; private set; } = [];
+    public event Action? DashboardsChanged;
+    private DateTime _dashboardsAt;
 
     /// <summary>New readings or alarms arrived.</summary>
     public event Action? Updated;
@@ -67,6 +73,18 @@ public sealed class AppState(INmsClient client, Role role)
         Updated?.Invoke();
     }
 
+    public async Task LoadDashboardsAsync()
+    {
+        _dashboardsAt = DateTime.UtcNow;
+        var found = await client.GetDashboardsAsync();
+        if (found.Select(d => (d.Id, d.Version)).SequenceEqual(Dashboards.Select(d => (d.Id, d.Version)))) return;
+        Dashboards = found;
+        DashboardsChanged?.Invoke();
+    }
+
+    /// <summary>Looks for pages that colleagues shared or changed. Without an answer, the known ones stay.</summary>
+    public Task FollowDashboardsAsync() => DateTime.UtcNow - _dashboardsAt < TimeSpan.FromMinutes(1) ? Task.CompletedTask : Try(LoadDashboardsAsync, _ => { });
+
     public void SetUnlinked()
     {
         if (!Linked) return;
@@ -81,6 +99,9 @@ public sealed class AppState(INmsClient client, Role role)
     public MetricDef? Metric(DeviceStatus? d, string id) =>
         (d is null ? null : TypeOf(d)?.Metrics.FirstOrDefault(m => m.Id == id))
         ?? Config.DeviceTypes.SelectMany(t => t.Metrics).FirstOrDefault(m => m.Id == id);
+    /// <summary>Readings that a widget shows.</summary>
+    public IEnumerable<(DeviceStatus Device, MetricValue Value)> Readings(WidgetDef widget) =>
+        Matching(widget.Match).SelectMany(d => d.Values.Where(v => v.Metric == widget.Metric && widget.Shows(v.Instance)).Select(v => (d, v)));
     public IEnumerable<DeviceStatus> Matching(MatchDef match) => _devices.Values.Where(d => DeviceRules.Matches(match, d)).OrderBy(d => d.Name, StringComparer.CurrentCulture);
     public Alarm? WorstAlarm(string device) => _worst.GetValueOrDefault(device);
 

@@ -202,6 +202,7 @@ public sealed class EventStore(NpgsqlDataSource db)
             when 'remove-alert-rule' then 'Alert deleted: ' || {Name} when 'remove-trap-rule' then 'Alert deleted: ' || {Name}
             when 'remove-pattern-rule' then 'Alert deleted: ' || {Name}
             when 'allow-network' then 'Discover may now contact ' || target when 'remove-network' then 'Discover may no longer contact ' || target
+            when 'save-dashboard' then 'Dashboard for everyone saved: ' || target when 'remove-dashboard' then 'Dashboard for everyone deleted: ' || target
             when 'start-discovery' then 'Discovery started' when 'discovery' then 'Discovery updated the network' end
         """;
     private const string DeviceActions = "'device-settings', 'add-device', 'remove-device', 'approve-device', 'start-discovery', 'discovery'";
@@ -230,6 +231,8 @@ public sealed class EventStore(NpgsqlDataSource db)
             if (q.Device is not null) where += s.Table == "audit" ? $" and target = $3 and action in ({DeviceActions})" : " and device = $3";
             if (s.Table == "audit") where += $" and ({Changes}) is not null";
             if (isStored && q.Kinds.Count > 0) where += " and kind = any($4)";
+            if (q.Devices is not null) where += $" and ({s.Device}) = any($10)";
+            if (isStored && q.LogLevel is not null) where += " and (kind <> 'Log' or value <= $11)";
             if (!string.IsNullOrWhiteSpace(q.Search)) where += $" and (strpos(lower({s.Text}), lower($5)) > 0 or ({s.Device}) = any($6))";
 
             // Each part is limited by itself, so that long periods can still use the time index.
@@ -249,6 +252,8 @@ public sealed class EventStore(NpgsqlDataSource db)
         p.Add(new() { Value = q.Offset + q.Limit + 1 });
         p.Add(new() { Value = q.Offset });
         p.Add(new() { Value = q.Limit + 1 });
+        p.Add(new() { Value = q.Devices?.ToArray() ?? [] });
+        p.Add(new() { Value = (double)(q.LogLevel ?? 7) });
 
         var items = new List<EventItem>();
         await using var r = await command.ExecuteReaderAsync(ct);

@@ -379,6 +379,19 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await olivia.GetAsync("api/config", Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await olivia.PostAsJsonAsync("api/discovery", new DiscoveryRequest("sw-01"), Ct)).StatusCode);
 
+        // A page that she makes on one server is there on the other, for her alone.
+        var page = new SavedDashboard(Guid.NewGuid(), "Olivias page", "", false, 0, new() { Widgets = [new() { Type = WidgetType.Chart, Metric = "traffic-in", Instances = ["ge1"] }] });
+        async Task<List<SavedDashboard>> Pages(HttpClient client) => (await client.GetFromJsonAsync<List<SavedDashboard>>("api/dashboards", NmsJson.Options, Ct))!;
+        Assert.Equal(HttpStatusCode.Forbidden, (await olivia.PutAsJsonAsync($"api/dashboards/{page.Id}", page with { Shared = true }, NmsJson.Options, Ct)).StatusCode);
+        (await olivia.PutAsJsonAsync($"api/dashboards/{page.Id}", page, NmsJson.Options, Ct)).EnsureSuccessStatusCode();
+        Assert.Empty(await Pages(a));
+        using (var request = new HttpRequestMessage(HttpMethod.Get, Urls[0] + "/api/dashboards") { Headers = { Authorization = olivia.DefaultRequestHeaders.Authorization } })
+        {
+            var seen = Assert.Single((await (await olivia.SendAsync(request, Ct)).Content.ReadFromJsonAsync<List<SavedDashboard>>(NmsJson.Options, Ct))!);
+            Assert.Equal(("Olivias page", "olivia", 1, "ge1"), (seen.Name, seen.Owner, seen.Version, seen.View.Widgets[0].Instances[0]));
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await a.DeleteAsync($"api/dashboards/{page.Id}", Ct)).StatusCode);
+
         // Device settings: a bad value is refused with a reason, and a good one reaches the other server.
         var bad = await a.PutAsJsonAsync("api/devices/ups-01/settings", new DeviceOverride { Site = "nowhere" }, NmsJson.Options, Ct);
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);

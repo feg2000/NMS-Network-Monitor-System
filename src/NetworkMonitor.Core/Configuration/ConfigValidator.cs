@@ -281,8 +281,8 @@ public static partial class ConfigValidator
             {
                 var ws = $"{source}.{w.Title}";
                 Match(ws, w.Match);
-                Reference(ws, "metric", w.Metric, metrics,
-                    required: w.Type is not (WidgetType.AlarmList or WidgetType.DeviceOverview or WidgetType.Topology));
+                Reference(ws, "metric", w.Metric, metrics, required: w.NeedsMetric());
+                if (w.LogLevel is not null && !LogText.Levels.Contains(w.LogLevel)) Error(ws, $"Unknown level '{w.LogLevel}'. Use {string.Join(", ", LogText.Levels)}.");
                 foreach (var id in w.TileMetrics) Reference(ws, "tile metric", id, metrics);
                 if (w.ColumnSpan < 1 || w.ColumnSpan > v.Columns || w.RowSpan < 1)
                     Error(ws, "columnSpan must fit within the view's columns, and rowSpan must be at least 1.");

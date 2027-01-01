@@ -151,8 +151,7 @@ public sealed class EventsPage : UserControl
     private Control Line(EventItem e)
     {
         var (kind, color) = Kind(e.Kind);
-        if (e is { Kind: EventKind.Log, Value: >= 0 and < 8 and var level })
-            (kind, color) = ($"Log, {LogText.Levels[(int)level]}", level <= 3 ? Palette.Down : level == 4 ? Palette.Series[1] : Palette.Muted);
+        if (LogList.Level(e) is { } level) (kind, color) = ($"Log, {level.Name}", level.Color);
         if (e is { Kind: EventKind.AlarmRaised, Severity: not null }) color = _state.SeverityBrush(e.Severity);
         var text = Ui.Text(e.Text + (e.User is { Length: > 0 } ? $" (by {e.User})" : "") + (e.Count > 1 && e.LastTime is { } last
             ? $"  \u00d7 {e.Count} until {last.ToLocalTime().ToString("T", CultureInfo.CurrentCulture)}" : ""), 13);

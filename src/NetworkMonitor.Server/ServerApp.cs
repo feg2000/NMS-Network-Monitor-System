@@ -33,7 +33,7 @@ public static class ServerApp
         var services = builder.Services;
         services.AddSingleton(options).AddSingleton(database.Build());
         services.AddSingleton<EventLog>().AddSingleton<EventStore>().AddSingleton<AlertTester>();
-        services.AddSingleton<ConfigStore>().AddSingleton<AlarmStore>().AddSingleton<HistoryStore>();
+        services.AddSingleton<ConfigStore>().AddSingleton<AlarmStore>().AddSingleton<HistoryStore>().AddSingleton<DashboardStore>();
         services.AddSingleton<LiveState>().AddSingleton<AlarmSaver>().AddSingleton<Notifier>().AddSingleton<TrapReceiver>().AddSingleton<LogReceiver>();
         services.AddSingleton<DiscoveryRunner>().AddSingleton<Accounts>().AddSingleton<CompanySignIn>().AddSingleton<MonitoringService>();
         services.AddHostedService(p => p.GetRequiredService<MonitoringService>());

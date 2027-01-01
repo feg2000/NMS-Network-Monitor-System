@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <AssemblyName>NetworkMonitor.Server</AssemblyName>
+    <ApplicationIcon>..\NetworkMonitor.Desktop\icon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

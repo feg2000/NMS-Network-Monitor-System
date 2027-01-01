@@ -21,7 +21,8 @@ in a row of their own, because they are reached by radio and not through a switc
 ## What it does
 
 - **Finds your network:** start from one switch and it follows the links, on request, on a schedule or when a port comes up.
-- **Shows it live:** a network diagram with port names, dashboards, charts and maps that you define.
+- **Shows it live:** a network diagram with port names, and maps that you define.
+- **Your own dashboards:** everyone can put charts, tables, alarms and logs on pages of their own, or share them with the team.
 - **Alarms without the noise:** an unplugged device or a failed switch is one alarm, not twenty.
 - **Your own alerts:** combine conditions on several devices, and test them on past data before you save them.
 - **Event history:** everything that happened on a device, with its traps and log messages (syslog), searchable and exportable.
@@ -32,6 +33,11 @@ in a row of their own, because they are reached by radio and not through a switc
 | Office network | Create an alert |
 |---|---|
 | ![Network diagram with a disconnected printer](docs/images/office-overview.png) | ![Alert form](docs/images/create-alert.png) |
+
+![A dashboard with a chart, a table, alarms and log messages](docs/images/dashboard.png)
+
+*A dashboard that someone made in the app, without a configuration file: traffic of two ports, the state of a switch, alarms
+and log messages.*
 
 ## Try the demo
 
