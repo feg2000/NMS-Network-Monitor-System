@@ -1,5 +1,7 @@
+using System.ComponentModel;
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 
 namespace NetworkMonitor.Server.Monitoring;
 
@@ -20,7 +22,7 @@ public static class Pinger
                 var reply = await ping.SendPingAsync(address, timeout, cancellationToken: ct);
                 if (reply.Status == IPStatus.Success) return reply.RoundtripTime;
             }
-            catch (Exception ex) when (((ex as PingException)?.InnerException ?? ex) is PlatformNotSupportedException or UnauthorizedAccessException)
+            catch (Exception ex) when (IsUnavailable((ex as PingException)?.InnerException ?? ex))
             {
                 throw new PingUnavailable(ex.GetBaseException().Message);
             }
@@ -28,4 +30,8 @@ public static class Pinger
         }
         return null;
     }
+
+    // On Linux, a Win32Exception means that the ping program could not be started. On Windows, it is an ordinary network error.
+    private static bool IsUnavailable(Exception ex) => ex is PlatformNotSupportedException or UnauthorizedAccessException
+        || ex is Win32Exception and not SocketException && !OperatingSystem.IsWindows();
 }
