@@ -162,6 +162,7 @@ sudo dnf install iputils libicu            # Fedora, Red Hat
 sudo zypper install iputils libicu         # openSUSE, SUSE
 ```
 
+Then prepare the account and the files:
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin nms

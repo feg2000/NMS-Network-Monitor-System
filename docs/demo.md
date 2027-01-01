@@ -42,7 +42,8 @@ bash tools/run-demo.sh
 ```
 
 Start it as an ordinary user, not as root. It needs `curl`, `unzip` and `xz`, and says so if one is missing. The servers
-need `ping` for devices that do not answer SNMP. The app also needs ICU, fontconfig and the usual X11 libraries, which a Linux desktop normally has. On Wayland it uses XWayland.
+need ICU, and `ping` for devices that do not answer SNMP. The app needs fontconfig and the usual X11 libraries. A Linux
+desktop normally has all of these. On Wayland, the app uses XWayland.
 
 ## Sign in
 
