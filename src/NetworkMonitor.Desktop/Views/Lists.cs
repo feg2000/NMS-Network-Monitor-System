@@ -116,7 +116,7 @@ public sealed class AlarmList : UserControl, ILive
         };
         DockPanel.SetDock(severity, Dock.Left);
 
-        var actions = Ui.Row(Ui.Button("Open device", () => _state.OpenDevice?.Invoke(a.Device)));
+        var actions = Ui.Row(Ui.Button(ServerAlarms.Is(a.Device) ? "Show servers" : "Open device", () => _state.OpenDevice?.Invoke(a.Device)));
         if (a.AcknowledgedAt is not null) actions.Children.Insert(0, Ui.Text($"Acknowledged by {a.AcknowledgedBy}", 12, Palette.Muted));
         else if (_state.Role >= Role.Operator)
             actions.Children.Insert(0, Ui.Button("Acknowledge", async () =>

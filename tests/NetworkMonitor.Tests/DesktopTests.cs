@@ -77,6 +77,9 @@ public class DesktopTests
             Dashboards.Add(d with { Version = d.Version + 1 });
             return Task.CompletedTask;
         }
+        public List<string> RemovedServers { get; } = [];
+        public Task RemoveServerAsync(string server) { RemovedServers.Add(server); return Task.CompletedTask; }
+        public Action<List<NodeStatus>, List<Alarm>>? Servers { get; set; }
         public Task DeleteDashboardAsync(Guid dashboard) { Dashboards.RemoveAll(d => d.Id == dashboard); return Task.CompletedTask; }
     }
 
@@ -117,6 +120,7 @@ public class DesktopTests
             var shell = new Shell(state, "tester", "", () => Task.CompletedTask);
             client.Open = state.OpenAlert;
             client.Reload = () => state.LoadDashboardsAsync();
+            client.Servers = (nodes, alarms) => state.Apply(new() { Node = "nms-a", ConfigVersion = "1", DatabaseOnline = true, Time = DateTimeOffset.UtcNow, Nodes = nodes, Alarms = alarms });
             var window = new Window { Width = 1200, Height = 1000, Content = shell };
             window.Show();
             DeviceStatus Vehicle(string id) => new()
@@ -610,6 +614,34 @@ public class DesktopTests
         Assert.Empty(client.Dashboards);
         Assert.IsType<Dashboard>(shell.Screen);
     }, Role.Viewer);
+
+    [Fact]
+    public Task AMissingServerIsShownUntilAnAdministratorRemovesIt() => Run((window, shell, client) =>
+    {
+        var now = DateTimeOffset.UtcNow;
+        NodeStatus Server(string id, ServerState state, double hours = 0) => new(id, state == ServerState.Working, 0, true, state, 5, $"https://{id}", "0.11.0.0", now.AddHours(-hours));
+        client.Servers!([Server("nms-a", ServerState.Working), Server("nms-b", ServerState.Working), Server("nms-old", ServerState.Stopped, 24 * 30)], []);
+        Draw(window);
+        Assert.True(Shown(window, "2 of 2 servers"));   // one that was given up long ago is not missed
+
+        List<NodeStatus> nodes = [Server("nms-a", ServerState.Working), Server("nms-b", ServerState.Failed, 1)];
+        client.Servers([.. nodes], [new() { Key = "k", Rule = "server-failed", Device = "server:nms-b", Severity = "minor", Message = "Server nms-b is not responding", RaisedAt = now }]);
+        Draw(window);
+        Assert.True(Shown(window, "1 of 2 servers"));
+        shell.OpenDevice("server:nms-b");   // as from its alarm
+        Draw(window);
+        Assert.IsType<ServersPage>(shell.Screen);
+        Assert.True(Shown(window, "Not responding since") && Shown(window, "If it fails too, nothing is monitored any more."));
+        Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "Remove");   // not for the one that works
+
+        Press(window, "Remove");
+        nodes[1] = nodes[1] with { LastSeen = now.AddHours(-2) };
+        client.Servers([.. nodes], []);   // new data must not take the question away
+        Draw(window);
+        Assert.Empty(client.RemovedServers);
+        Press(window, "Yes, remove");
+        Assert.Equal("nms-b", Assert.Single(client.RemovedServers));
+    }, Role.Admin);
 
     [Fact]
     public Task TheMenuCanBeArrangedByDragging() => Run((window, shell, client) =>

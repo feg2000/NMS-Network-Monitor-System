@@ -27,7 +27,7 @@ in a row of their own, because they are reached by radio and not through a switc
 - **Your own alerts:** combine conditions on several devices, and test them on past data before you save them.
 - **Event history:** everything that happened on a device, with its traps and log messages (syslog), searchable and exportable.
 - **Accounts:** four roles, with passwords or your company sign-in (OpenID Connect, such as Microsoft Entra ID or Keycloak).
-- **Keeps running:** two or more servers share the work and take over from each other.
+- **Keeps running:** two or more servers share the work and take over from each other. You are told when one of them fails.
 - **Configurable:** device types, readings, alarms, pages and icons are plain YAML files or set in the app.
 
 | Office network | Create an alert |

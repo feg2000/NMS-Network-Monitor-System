@@ -108,6 +108,7 @@ public sealed class Notifier(NpgsqlDataSource db, AlarmStore alarms, ConfigStore
     private async Task Send(ChannelDef channel, AlarmEvent happened, Alarm alarm, ActiveConfig current, CancellationToken ct)
     {
         var device = current.Devices.GetValueOrDefault(alarm.Device);
+        var server = ServerAlarms.Is(alarm.Device) ? ServerAlarms.NameOf(alarm.Device) : null;
         var severity = current.Config.Severities.FirstOrDefault(s => s.Id == alarm.Severity)?.Name ?? alarm.Severity;
         var site = current.Config.Sites.FirstOrDefault(s => s.Id == device?.Site)?.Name ?? device?.Site ?? "";
 
@@ -116,7 +117,7 @@ public sealed class Notifier(NpgsqlDataSource db, AlarmStore alarms, ConfigStore
             using var client = http.CreateClient("webhook");
             using var response = await client.PostAsJsonAsync(Secrets.Resolve(channel.Url), new
             {
-                @event = happened, alarm.Id, alarm.Rule, severity, alarm.Message, alarm.Device, deviceName = device?.Name, site,
+                @event = happened, alarm.Id, alarm.Rule, severity, alarm.Message, alarm.Device, deviceName = server ?? device?.Name, site,
                 alarm.Instance, alarm.RaisedAt, alarm.ClearedAt, system = current.System.Name,
             }, NmsJson.Options, ct);
             response.EnsureSuccessStatusCode();
@@ -128,7 +129,7 @@ public sealed class Notifier(NpgsqlDataSource db, AlarmStore alarms, ConfigStore
         {
             From = new(channel.From!),
             Subject = $"[{state}] {alarm.Message}".ReplaceLineEndings(" "),
-            Body = $"{alarm.Message}\n\nDevice:   {device?.Name ?? alarm.Device} ({device?.Address})\nSite:     {site}\nSeverity: {severity}\n"
+            Body = $"{alarm.Message}\n\n{(server is null ? $"Device:   {device?.Name ?? alarm.Device} ({device?.Address})\nSite:     {site}" : $"Server:   {server}")}\nSeverity: {severity}\n"
                 + $"Raised:   {alarm.RaisedAt:u}\n" + (alarm.ClearedAt is { } cleared ? $"Cleared:  {cleared:u}\n" : "") + $"\n{current.System.Name}",
         };
         foreach (var to in channel.To) mail.To.Add(to);

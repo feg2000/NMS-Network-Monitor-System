@@ -99,8 +99,10 @@ database, so the two demos do not mix. Close one before starting the other.
 
 ## See one server take over from the other
 
-The demo runs two servers. The script prints a command that stops the first one. Within about ten
-seconds the second one polls all devices, and the app continues without a new sign-in.
+The demo runs two servers, which the app shows at the top right: **2 of 2 servers**. The script prints a command that
+kills the first one. Within about ten seconds the second one polls all devices, and the app continues without a new
+sign-in. It then shows **1 of 2 servers**, and a little later there is an alarm about the missing server. Wait a minute after
+the start before you try this, because servers may be late at first.
 
 ## Start again from nothing
 

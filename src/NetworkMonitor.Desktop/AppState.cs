@@ -94,6 +94,9 @@ public sealed class AppState(INmsClient client, Role role)
 
     public int Rank(string severity) => Config.Severities.FirstOrDefault(s => s.Id == severity)?.Rank ?? 0;
     public SeverityDef? Severity(string id) => Config.Severities.FirstOrDefault(s => s.Id == id);
+
+    /// <summary>Name of a device, or of a server for an alarm about one.</summary>
+    public string NameOf(string device) => ServerAlarms.Is(device) ? $"Server {ServerAlarms.NameOf(device)}" : _devices.GetValueOrDefault(device)?.Name ?? device;
     public string SiteName(string? id) => Config.Sites.FirstOrDefault(s => s.Id == id)?.Name ?? id ?? "No site";
     public DeviceTypeDef? TypeOf(DeviceStatus d) => Config.DeviceTypes.FirstOrDefault(t => t.Id == d.Type);
     public MetricDef? Metric(DeviceStatus? d, string id) =>

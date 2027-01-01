@@ -54,7 +54,7 @@ public sealed class AlarmEngine
         foreach (var alarm in _alarms.Values.SelectMany(a => a.Values).ToList())
         {
             var device = _devices.GetValueOrDefault(alarm.Device);
-            if (rules.Contains(alarm.Rule) && device is { Enabled: true }) continue;
+            if (rules.Contains(alarm.Rule) && (device is { Enabled: true } || ServerAlarms.Is(alarm.Device))) continue;
             Clear(device ?? new DeviceDef { Id = alarm.Device }, null, alarm.Key, now);
             Remove(alarm);
         }
@@ -281,6 +281,21 @@ public sealed class AlarmEngine
         }
     }
 
+    /// <summary>Raises or clears the alarm about one of the monitoring servers.</summary>
+    public void SetServer(string server, bool hasFailed, DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            var subject = new DeviceDef { Id = ServerAlarms.IdOf(server), Name = server };
+            foreach (var rule in _config.EventRules.Where(r => r is { Enabled: true, Event: NmsEvent.ServerFailed }))
+            {
+                var key = Key(rule.Id, subject.Id, "");
+                if (hasFailed) Raise(key, rule.Id, subject, null, "", rule.Severity, rule.Text().Replace("{server}", server), now);
+                else Clear(subject, null, key, now);
+            }
+        }
+    }
+
     public void Trap(DeviceDef device, string? type, string trapOid, IReadOnlyDictionary<string, string> variables, DateTimeOffset now) =>
         Happened(device, type, r => r.LogText is null && r.Oid == trapOid, variables, TrapText.Words(variables) ?? "", now);
 
@@ -353,7 +368,8 @@ public sealed class AlarmEngine
     {
         var own = _config.AlarmRules.FirstOrDefault(r => r.Id == alarm.Rule)?.Notify
             ?? _config.TrapRules.FirstOrDefault(r => r.Id == alarm.Rule)?.Notify
-            ?? _config.PatternRules.FirstOrDefault(r => r.Id == alarm.Rule)?.Notify ?? [];
+            ?? _config.PatternRules.FirstOrDefault(r => r.Id == alarm.Rule)?.Notify
+            ?? _config.EventRules.FirstOrDefault(r => r.Id == alarm.Rule && r.Event == NmsEvent.ServerFailed)?.Notify ?? [];
         return alarm with { Channels = NotificationRouter.Channels(_config, alarm, device, type, own, happened) };
     }
 
@@ -391,9 +407,9 @@ public sealed class AlarmEngine
             if (Alarms(device).FirstOrDefault(a => a.Id == id) is not { AcknowledgedAt: null } alarm) return false;
             alarm = alarm with { AcknowledgedAt = now, AcknowledgedBy = user };
 
-            // An event has no condition that could end it, so acknowledging it does. The same goes for a
+            // A new device has no condition that could end it, so acknowledging it does. The same goes for a
             // trap that no other trap clears.
-            if (_config.EventRules.Any(r => r.Id == alarm.Rule)
+            if (_config.EventRules.Any(r => r.Id == alarm.Rule && r.Event == NmsEvent.DeviceDiscovered)
                 || _config.TrapRules.Any(r => r.Id == alarm.Rule) && !_config.TrapRules.Any(r => r.Enabled && r.Clears == alarm.Rule)) alarm = alarm with { ClearedAt = alarm.ClearedAt ?? now };
             if (alarm.ClearedAt is null) Set(alarm);
             else Remove(alarm);

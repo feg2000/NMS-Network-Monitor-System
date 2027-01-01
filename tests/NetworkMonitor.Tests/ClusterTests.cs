@@ -161,6 +161,8 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Conflict, (await _clients[0].PostAsync($"api/alarms/{alarm.Id}/acknowledge", null, Ct)).StatusCode);
 
         // Kill one server without warning. The other takes over all devices and keeps the same alarm.
+        Assert.DoesNotContain((await Now(_clients[1])).Alarms!, a => ServerAlarms.Is(a.Device));
+        Assert.All((await Now(_clients[1])).Nodes!, n => Assert.Equal(ServerState.Working, n.State));
         _servers[0]!.Kill();
 
         // Until the other server takes over, nobody polls the devices of the failed one. Their messages must not get lost.
@@ -186,7 +188,17 @@ public sealed class ClusterTests(PostgresFixture postgres) : IAsyncLifetime
         // New faults are still noticed, and the restarted server takes its share back.
         _network.SetOffline("radio-01", true);
         await Eventually(async () => await FindAlarm(_clients[1], "device-unreachable", "radio-01") is not null, "new alarm after the crash");
+
+        // The missing server is an alarm, too. Taking note of it does not end it, but its return does.
+        await Eventually(async () => await FindAlarm(_clients[1], "server-failed", "server:node-0") is not null, "alarm about the server", 40);
+        var missing = (await FindAlarm(_clients[1], "server-failed", "server:node-0"))!;
+        Assert.Equal(("Server node-0 is not responding", "popup"), (missing.Message, Assert.Single(missing.Channels)));
+        Assert.Equal([ServerState.Failed, ServerState.Working], (await Now(_clients[1])).Nodes!.OrderBy(n => n.Id).Select(n => n.State));
+        Assert.Equal(HttpStatusCode.Conflict, (await _clients[1].DeleteAsync("api/servers/node-1", Ct)).StatusCode);
+        (await _clients[1].PostAsync($"api/alarms/{missing.Id}/acknowledge", null, Ct)).EnsureSuccessStatusCode();
+        await Eventually(async () => await FindAlarm(_clients[1], "server-failed", "server:node-0") is { AcknowledgedBy: "admin", ClearedAt: null }, "acknowledged, but still there");
         Start(0);
+        await Eventually(async () => await FindAlarm(_clients[1], "server-failed", "server:node-0") is null, "end of the alarm about the server", 40);
         await Eventually(async () =>
         {
             var metrics = await _clients[1].GetStringAsync("metrics", Ct);

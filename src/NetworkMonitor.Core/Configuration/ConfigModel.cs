@@ -535,9 +535,9 @@ public sealed class PatternStepDef
     public string? Label { get; set; }
 }
 
-public enum NmsEvent { DeviceDiscovered }
+public enum NmsEvent { DeviceDiscovered, ServerFailed }
 
-/// <summary>Raises an alarm for something the system itself noticed. It stays until acknowledged.</summary>
+/// <summary>Raises an alarm for something the system itself noticed. A new device stays until acknowledged, a failed server until it is back.</summary>
 public sealed class EventRuleDef
 {
     public string Id { get; set; } = "";
@@ -548,8 +548,10 @@ public sealed class EventRuleDef
     public string Severity { get; set; } = "";
     public List<string> Notify { get; set; } = [];
 
-    /// <summary>Placeholders: {device} {address} {site} {parent} {port}</summary>
-    public string Message { get; set; } = "New device {device} on {parent}, port {port}";
+    /// <summary>Placeholders: {device} {address} {site} {parent} {port}, or {server} for a failed server.</summary>
+    public string? Message { get; set; }
+
+    public string Text() => Message ?? (Event == NmsEvent.ServerFailed ? "Server {server} is not responding" : "New device {device} on {parent}, port {port}");
 }
 
 public enum ViewType { Dashboard, Map, Alarms, Devices, Events }
