@@ -25,7 +25,7 @@ powershell -ExecutionPolicy Bypass -File tools\run-demo.ps1
 
 ## Start on Linux
 
-**With the download**, from version 0.9.2 on: get the `linux-x64` file from [Releases](https://github.com/feg2000/NMS-Network-Monitor-System/releases), and then:
+**With the download:** get the `linux-x64` file from [Releases](https://github.com/feg2000/NMS-Network-Monitor-System/releases), and then:
 
 ```bash
 tar -xzf NetworkMonitor-*-linux-x64.tar.gz

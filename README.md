@@ -40,8 +40,7 @@ Everything runs on your own computer, Windows or Linux, with simulated devices. 
 
 **Windows:** start **Run office demo**, or **Run airport demo** for the vehicles.
 
-**Linux:** run `bash tools/run-demo.sh` in the folder, or `bash tools/run-demo.sh --sample airport`. Downloads have this
-script from version 0.9.2 on.
+**Linux:** run `bash tools/run-demo.sh` in the folder, or `bash tools/run-demo.sh --sample airport`.
 
 **Or build it yourself** with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
 
