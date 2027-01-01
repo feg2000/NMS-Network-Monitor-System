@@ -60,6 +60,7 @@ The app starts with a single switch, like a new installation would.
 2. Watch the network diagram. A link turns red when a port or device goes down.
 3. Open **Events** to see what happened, and choose **Create alert** on a line. **Add condition** adds more conditions,
    also on other devices. **Test on past data** shows when the alert would have been raised.
+4. Choose **New dashboard** in the menu and add a pane, for example a line chart of **Traffic in** on the main switch.
 
 These faults repeat every seven minutes:
 

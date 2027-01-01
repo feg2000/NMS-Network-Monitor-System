@@ -1,14 +1,14 @@
-**New since 0.9.1**
+**New since 0.9.2**
 
-- **Linux demo:** one command starts the whole demo on Linux, as on Windows.
-- **Fixed, on Linux servers without `ping`:** Discover lost everything it had found, and a device watched by ping could stay
-  green after it went down. Now the app says what to install. `ping` is a requirement for Linux servers.
-- **Fixed:** after a long delay, a server could report for a few seconds that the database was unreachable, although it was not.
-- New pictures in the guides.
+- **Your own dashboards:** choose **New dashboard** in the menu and add charts, tables, alarms, log messages or the network
+  diagram. A page is private, or engineers and administrators share it with everyone.
+- **Charts of single ports:** choose the ports that a chart, a table or bars show.
+- **Arrange the menu:** drag the pages into the order you like, or right-click one.
+- The app has its own icon, and the button that hides the menu is clearer.
+- **Fixed:** in a narrow pane, the text beside **Acknowledge all** ran under the button.
 
-**Updating:** replace the program files on every server and computer, and keep your configuration. From 0.9.1, nothing else
-changes. From 0.9.0, the first server that starts updates the database; after that, 0.9.0 servers can no longer start with
-it, so make a backup first. See also [what was new in 0.9.1](https://github.com/feg2000/NMS-Network-Monitor-System/releases/tag/v0.9.1).
+**Updating:** make a backup of the database first. Then replace the program files on every server and computer, and keep your
+configuration. The first server that starts updates the database; after that, older servers can no longer start with it.
 
 This is still an early version. It has been tested with **simulated devices only**, so please
 [tell us how it works with yours](https://github.com/feg2000/NMS-Network-Monitor-System/issues/new/choose).

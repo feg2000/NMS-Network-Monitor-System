@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
+  <PropertyGroup>
+    <ApplicationIcon>..\NetworkMonitor.Desktop\icon.ico</ApplicationIcon>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Lextm.SharpSnmpLib" Version="13.0.0" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />

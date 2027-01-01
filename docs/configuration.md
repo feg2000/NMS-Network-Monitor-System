@@ -139,6 +139,43 @@ remembers this for each person on their own computer. The standard size comes fr
 
 The button above the menu reduces it to icons. `icon` on a view chooses another one from `icons.yaml`.
 
+
+## Dashboards
+
+**In the app:** choose **New dashboard** in the menu. Start with an empty page or with a copy of another one, then choose **Add
+pane**: a line chart, bars, a table, one large number, device tiles, the network diagram, alarms or log messages. Every step
+is saved at once, and **Undo** takes it back.
+
+![A dashboard with a chart, a table, alarms and log messages](images/dashboard.png)
+
+| Who | Can |
+|---|---|
+| Everyone | make dashboards that only they see |
+| Engineers and administrators | also make dashboards for everyone, and change or delete those of others |
+
+Only the person who made a shared dashboard can make it private again. When an account is deleted, its shared dashboards stay
+and its private ones are deleted. Dashboards are in the database, so they are included in its backup.
+
+Drag the pages in the menu to arrange them, or right-click one. The app remembers the order on each computer.
+
+**In `views.yaml`:** these pages come first in the menu, and the app does not change them.
+
+```yaml
+views:
+  - id: uplinks
+    name: Uplinks
+    columns: 4
+    widgets:
+      - { title: Internet, type: chart, metric: traffic-in, match: { devices: [main-switch] }, instances: [ge1], rangeMinutes: 1440, columnSpan: 2, rowSpan: 2 }
+      - { title: Errors, type: logs, logLevel: error, logText: link, rangeMinutes: 1440, columnSpan: 2, rowSpan: 2 }
+```
+
+Types are `chart`, `gauge` (bars), `table`, `stat` (one large number), `deviceOverview` (tiles), `topology` (network diagram),
+`alarmList` and `logs`. `instances` are the rows of a table, such as port names. `match` can name `devices`, `types`, `sites` or
+`tags`.
+
+A chart shows at most 8 lines. Periods of more than six hours use the 5-minute values.
+
 ## Size
 
 Measured with `tools\load-test.ps1` on a 4-core laptop (i7-8650U) that also ran the simulator and the database:

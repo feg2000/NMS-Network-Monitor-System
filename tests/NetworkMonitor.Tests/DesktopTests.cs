@@ -43,6 +43,7 @@ public class DesktopTests
         public Task SaveRuleAsync(AlarmRuleDef rule) { Saved = rule; return Task.CompletedTask; }
         public string? DeletedRule { get; private set; }
         public Action<AlertStart>? Open { get; set; }
+        public Func<Task>? Reload { get; set; }
         public Task DeleteRuleAsync(string rule) { DeletedRule = rule; return Task.CompletedTask; }
         public Task<AlertTestResult> TestRuleAsync(AlarmRuleDef rule, double days) => Task.FromResult(new AlertTestResult(1, DateTimeOffset.UtcNow, 1, false, []));
         public TrapRuleDef? SavedTrap { get; private set; }
@@ -66,6 +67,17 @@ public class DesktopTests
         public Task SaveUserAsync(string name, UserRequest user) { Users.RemoveAll(u => u.Name == name); Users.Add(new(name, user.Role, user.Disabled)); return Task.CompletedTask; }
         public Task DeleteUserAsync(string name) { Users.RemoveAll(u => u.Name == name); return Task.CompletedTask; }
         public Task ChangePasswordAsync(PasswordChange change) => Task.CompletedTask;
+        public List<SavedDashboard> Dashboards { get; } = [];
+        public Task<List<SavedDashboard>> GetDashboardsAsync() => Task.FromResult(Dashboards.ToList());
+        public Task SaveDashboardAsync(SavedDashboard d)
+        {
+            var old = Dashboards.FirstOrDefault(x => x.Id == d.Id);
+            if ((old?.Version ?? 0) != d.Version) throw new ApiException("Someone else changed it.");
+            Dashboards.RemoveAll(x => x.Id == d.Id);
+            Dashboards.Add(d with { Version = d.Version + 1 });
+            return Task.CompletedTask;
+        }
+        public Task DeleteDashboardAsync(Guid dashboard) { Dashboards.RemoveAll(d => d.Id == dashboard); return Task.CompletedTask; }
     }
 
     private static async Task Run(Action<Window, Shell, FakeClient> test, Role role = Role.Engineer)
@@ -79,7 +91,7 @@ public class DesktopTests
                 new()
                 {
                     Id = "vehicle", Name = "Vehicle",
-                    Metrics = [new() { Id = "speed", Name = "Speed", Unit = "km/h" }, new() { Id = "doors", Name = "Doors", Kind = MetricKind.State, States = new() { [1] = new() { Name = "Open" } } }],
+                    Metrics = [new() { Id = "speed", Name = "Speed", Unit = "km/h" }, new() { Id = "doors", Name = "Doors", Kind = MetricKind.State, States = new() { [1] = new() { Name = "Open" } } }, new() { Id = "traffic", Name = "Traffic", Table = true }],
                 },
             ],
             Links =
@@ -91,7 +103,7 @@ public class DesktopTests
             [
                 new() { Id = "overview", Widgets = [new() { Type = WidgetType.DeviceOverview, ColumnSpan = 4, TileMetrics = ["speed"] }] },
                 new() { Id = "events", Name = "events", Type = ViewType.Events },
-                new() { Id = "network", Columns = 1, Widgets = [new() { Type = WidgetType.Topology, RowSpan = 3 }] },
+                new() { Id = "network", Name = "network", Columns = 1, Widgets = [new() { Type = WidgetType.Topology, RowSpan = 3 }] },
             ],
         };
         using var session = HeadlessUnitTestSession.StartNew(typeof(HeadlessApp));
@@ -100,16 +112,17 @@ public class DesktopTests
         await Task.Run(() => session.Dispatch(() =>
         {
             var client = new FakeClient(config);
-            var state = new AppState(client, role);
+            var state = new AppState(client, role) { User = "tester" };
             state.SetConfig(config);
             var shell = new Shell(state, "tester", "", () => Task.CompletedTask);
             client.Open = state.OpenAlert;
+            client.Reload = () => state.LoadDashboardsAsync();
             var window = new Window { Width = 1200, Height = 1000, Content = shell };
             window.Show();
             DeviceStatus Vehicle(string id) => new()
             {
                 Id = id, Name = "Vehicle " + id, Type = "vehicle", Connected = true, Enabled = true,
-                Values = [new("speed", "", 30, DateTimeOffset.UtcNow), new("doors", "", 0, DateTimeOffset.UtcNow)],
+                Values = [new("speed", "", 30, DateTimeOffset.UtcNow), new("doors", "", 0, DateTimeOffset.UtcNow), new("traffic", "ge1", 5, DateTimeOffset.UtcNow), new("traffic", "ge2", 6, DateTimeOffset.UtcNow)],
             };
             state.Apply(new() { Node = "n", ConfigVersion = "1", Full = true, DatabaseOnline = true, Time = DateTimeOffset.UtcNow, Devices = [Vehicle("v1"), Vehicle("v2")], Alarms = [] });
             Draw(window);
@@ -531,6 +544,145 @@ public class DesktopTests
         Assert.Equal(diagram, Height<TopologyDiagram>(window));
         window.Close();
         Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+    });
+
+    private static bool Shown(Window window, string text) =>
+        window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text?.Contains(text) == true);
+
+    [Fact]
+    public Task AnyoneCanMakeTheirOwnDashboardAndChangeIt() => Run((window, shell, client) =>
+    {
+        WidgetDef[] Panes() => [.. Assert.Single(client.Dashboards).View.Widgets];
+        Press(window, "New dashboard");
+        Assert.True(Shown(window, "Only you will see it."));
+        Press(window, "Create");
+        Assert.Empty(client.Dashboards);   // it has no name yet
+        Last<TextBox>(window, "Name").Text = "Server room";
+        Press(window, "Create");
+        Assert.Equal(("Server room", false), (client.Dashboards[0].Name, client.Dashboards[0].Shared));
+
+        // A chart of one port on one device. The ports to choose from come from its readings.
+        Press(window, "Add the first pane");
+        Press(window, "Add to the page");
+        Assert.Empty(Panes());   // no reading yet
+        Assert.DoesNotContain(Last<ComboBox>(window, "Reading").Items, r => r!.ToString()!.Contains("Doors"));   // a state is no line
+        Choose(window, "Reading", "Traffic");
+        Assert.Equal(["traffic"], shell.Watch.Metrics);
+        Choose(window, "Of", "Chosen devices");
+        Press(window, "Add to the page");
+        Assert.Empty(Panes());   // no device yet
+        Last<AutoCompleteBox>(window, "Add a device").SelectedItem = "Vehicle v2";
+        Draw(window);
+        window.GetVisualDescendants().OfType<CheckBox>().Single(c => c.Content as string == "ge2" && c.IsEffectivelyVisible).IsChecked = true;
+        Draw(window);
+        Press(window, "Add to the page");
+        var chart = Assert.Single(Panes());
+        Assert.Equal((WidgetType.Chart, "traffic", "v2", "ge2", "Traffic, Vehicle v2", 2), (chart.Type, chart.Metric, Assert.Single(chart.Match.Devices), Assert.Single(chart.Instances), chart.Title, chart.ColumnSpan));
+
+        Press(window, "Add pane");
+        Choose(window, "Show", "Log messages");
+        Choose(window, "Level", "Errors");
+        Press(window, "Add to the page");
+        Assert.Equal([(WidgetType.Chart, null), (WidgetType.Logs, "error")], Panes().Select(w => (w.Type, w.LogLevel)));
+        Assert.True(Shown(window, "su: failed for root"));
+
+        // Every step can be undone, and "Done" is the page as everyone sees it.
+        Press(window, "Move later");
+        Assert.Equal([WidgetType.Logs, WidgetType.Chart], Panes().Select(w => w.Type));
+        Press(window, "Remove pane");
+        Assert.Equal(WidgetType.Chart, Assert.Single(Panes()).Type);
+        Press(window, "Undo");
+        Press(window, "Undo");
+        Assert.Equal([WidgetType.Chart, WidgetType.Logs], Panes().Select(w => w.Type));
+        Press(window, "Edit pane");
+        Assert.Equal("Traffic, Vehicle v2", Last<TextBox>(window, "Title").Text);
+        Last<TextBox>(window, "Title").Text = "Uplink";
+        Press(window, "Save pane");
+        Assert.Equal(("Uplink", "ge2"), (Panes()[0].Title, Assert.Single(Panes()[0].Instances)));
+        Press(window, "Done");
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == "Remove pane");
+
+        Press(window, "Edit");
+        Press(window, "Name and sharing");
+        Press(window, "Delete dashboard");
+        Assert.Single(client.Dashboards);
+        Press(window, "Yes, delete");
+        Assert.Empty(client.Dashboards);
+        Assert.IsType<Dashboard>(shell.Screen);
+    }, Role.Viewer);
+
+    [Fact]
+    public Task TheMenuCanBeArrangedByDragging() => Run((window, shell, client) =>
+    {
+        Button Item(string name) => window.GetVisualDescendants().OfType<Button>().First(b => AutomationProperties.GetName(b) == name);
+        string Order() => string.Join(" ", window.GetVisualDescendants().OfType<Button>().Select(b => AutomationProperties.GetName(b)).Where(n => n is "events" or "network" or "Mine" or "Team" or "Later" or "New dashboard"));
+        void Drag(string name, string to, double beyond)
+        {
+            var (from, target) = (Item(name).TranslatePoint(new(20, 15), window)!.Value, Item(to).TranslatePoint(new(20, 15), window)!.Value + new Point(0, beyond));
+            window.MouseMove(from);
+            window.MouseDown(from, MouseButton.Left);
+            for (var i = 1; i <= 5; i++) window.MouseMove(from + (target - from) * (i / 5.0));
+            window.MouseUp(target, MouseButton.Left);
+            Draw(window);
+        }
+        void Add(string name) => client.Dashboards.Add(new(Guid.NewGuid(), name, "tester", false, 1, new()));
+        Add("Mine");
+        Add("Team");
+        _ = client.Reload!();
+        Draw(window);
+        Assert.Equal("events network Mine Team New dashboard", Order());
+
+        var screen = shell.Screen;
+        Drag("Team", "events", -12);
+        Assert.Equal("Team events network Mine New dashboard", Order());
+        Assert.Same(screen, shell.Screen);   // dragging opens nothing
+        Drag("events", "Mine", 12);
+        Assert.Equal("Team network Mine events New dashboard", Order());
+        Drag("network", "network", 4);
+        Assert.NotSame(screen, shell.Screen);   // an unsteady click is still a click
+        Assert.Equal("Team network Mine events New dashboard", Order());
+
+        Add("Later");
+        _ = client.Reload!();
+        Draw(window);
+        Assert.Equal("Team network Mine events Later New dashboard", Order());
+        foreach (var (choice, expected) in new[] { ("Move up", "Team network Mine Later events New dashboard"), ("Standard order", "events network Mine Team Later New dashboard") })
+        {
+            ((MenuItem[])Item("Later").ContextMenu!.ItemsSource!).Single(i => i.Header as string == choice).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            Draw(window);
+            Assert.Equal(expected, Order());
+        }
+    });
+
+    [Fact]
+    public Task AChangeOfAColleagueIsShownAndNeverOverwritten() => Run((window, shell, client) =>
+    {
+        // Settings that the form does not offer have to survive a change, here the devices by tag.
+        var shared = new SavedDashboard(Guid.NewGuid(), "Team", "erik", true, 1, new() { Widgets = [new() { Title = "Tagged", Type = WidgetType.AlarmList, Match = new() { Tags = ["x"] }, ColumnSpan = 2, RowSpan = 7 }] });
+        client.Dashboards.Add(shared);
+        _ = client.Reload!();
+        Draw(window);
+        Press(window, "Team");
+        Assert.True(Shown(window, "Shared by erik"));
+        Press(window, "Edit");
+        Press(window, "Edit pane");
+        Last<TextBox>(window, "Title").Text = "Changed";
+        Press(window, "Save pane");
+        var pane = Assert.Single(client.Dashboards[0].View.Widgets);
+        Assert.Equal(("Changed", "x", 7), (pane.Title, Assert.Single(pane.Match.Tags), pane.RowSpan));
+
+        client.Dashboards[0] = client.Dashboards[0] with { Name = "Team of Anna", Version = 3 };
+        Press(window, "Remove pane");
+        Assert.Single(client.Dashboards[0].View.Widgets);
+        Assert.True(Shown(window, "Someone else changed it.") && Shown(window, "Team of Anna"));
+        Press(window, "Remove pane");   // now it is this version that is changed
+        Assert.Empty(client.Dashboards[0].View.Widgets);
+        Press(window, "Done");
+
+        client.Dashboards.Clear();
+        _ = client.Reload!();
+        Draw(window);
+        Assert.IsType<Dashboard>(shell.Screen);
     });
 
     [Fact]

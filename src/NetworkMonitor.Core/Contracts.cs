@@ -142,6 +142,12 @@ public sealed record EventQuery
     /// <summary>Empty means all.</summary>
     public List<EventKind> Kinds { get; init; } = [];
     public string? Search { get; init; }
+
+    /// <summary>Only these devices; null means all.</summary>
+    public List<string>? Devices { get; init; }
+
+    /// <summary>Of the log messages, only those of this level or worse. 0 is the worst.</summary>
+    public int? LogLevel { get; init; }
     public int Offset { get; init; }
     public int Limit { get; init; } = 200;
 }
@@ -159,6 +165,36 @@ public sealed record Firing(string Device, string Message, DateTimeOffset From, 
 public sealed record AlertTestResult(int Count, DateTimeOffset Since, int Devices, bool Partial, List<Firing> Firings);
 
 public enum Role { Viewer, Operator, Engineer, Admin }
+
+/// <summary>A page that someone made in the app. It is either their own or shared with everyone.</summary>
+/// <param name="Version">0 for a new one. It rises with every change, so that nobody overwrites a colleague's.</param>
+public sealed record SavedDashboard(Guid Id, string Name, string Owner, bool Shared, int Version, ViewDef View)
+{
+    public const int MaxName = 60, MaxPanes = 40, MaxColumns = 12;
+
+    public bool CanChange(Role role, string user) => Shared ? role >= Role.Engineer : Owner == user;
+
+    /// <summary>
+    /// Why it cannot be saved, or null. Devices that no longer exist are no reason: the page then shows them no more,
+    /// and its other panes can still be changed.
+    /// </summary>
+    public string? Problem()
+    {
+        if (string.IsNullOrWhiteSpace(Name) || Name.Length > MaxName) return $"Give it a name of up to {MaxName} characters.";
+        if (View is not { Columns: >= 1 and <= MaxColumns, Widgets: { Count: <= MaxPanes } widgets }) return $"A dashboard has at most {MaxPanes} panes in {MaxColumns} columns.";
+        foreach (var w in widgets)
+        {
+            if (w is not { Title: not null, TileMetrics: not null, Instances: not null, Match: { Types: not null, Sites: not null, Tags: not null, Devices: not null } }
+                || !Enum.IsDefined(w.Type) || !Enum.IsDefined(w.GroupBy)) return "A pane is not valid.";
+            if (w.NeedsMetric() && string.IsNullOrWhiteSpace(w.Metric)) return "Choose a reading for every pane.";
+            if (w.ColumnSpan < 1 || w.ColumnSpan > View.Columns || w.RowSpan is < 1 or > 12) return "A pane is too large or too small.";
+            if (w.Min >= w.Max) return "The lowest value must be below the highest one.";
+            if (w.RangeMinutes is not (> 0 and <= 60 * 24 * 800)) return "The period is not valid.";
+            if (w.LogLevel is not null && !LogText.Levels.Contains(w.LogLevel)) return "The level is not valid.";
+        }
+        return null;
+    }
+}
 public sealed record LoginRequest(string Name, string Password);
 public sealed record LoginResponse(string Token, string Name, Role Role, DateTimeOffset ExpiresAt, bool Company = false);
 public sealed record PasswordChange(string Current, string New);

@@ -264,9 +264,10 @@ internal sealed class Agent : IDisposable
                 if (value.Type == ValueType.Integer) yield return (oid, Live(oid, () => value.Value + Wave()));
                 else
                 {
-                    // The integral of the rate, so the counter only ever rises.
-                    double Total() => value.Value * _clock()
-                        - value.Wave * value.Period / (2 * Math.PI) * (Math.Cos(2 * Math.PI * _clock() / value.Period) - 1);
+                    // The integral of the rate, so the counter only ever rises. Each port has its own share and rhythm.
+                    var (share, shift) = value.Oid.Contains("{port}") ? (0.3 + port * 7 % 10 * 0.07, port * 17.0) : (1, 0);
+                    double Angle(double time) => Math.Cos(2 * Math.PI * (time + shift) / value.Period);
+                    double Total() => share * (value.Value * _clock() - value.Wave * value.Period / (2 * Math.PI) * (Angle(_clock()) - Angle(0)));
                     yield return oid.StartsWith("1.3.6.1.2.1.31.")
                         ? (oid, () => new Counter64((ulong)Total()))
                         : (oid, () => new Counter32((uint)((ulong)Total() % uint.MaxValue)));

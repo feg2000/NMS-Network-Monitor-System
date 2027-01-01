@@ -31,7 +31,7 @@ public class StorageTests(PostgresFixture postgres)
     {
         await using var db = await postgres.CreateDatabase();
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Migrations.ApplyAsync(db, Ct)));
-        Assert.Equal(5, await Scalar<long>(db, "select count(*) from schema_versions"));
+        Assert.Equal(6, await Scalar<long>(db, "select count(*) from schema_versions"));
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public class StorageTests(PostgresFixture postgres)
         await using var db = await postgres.CreateDatabase();
         await using (var old = db.CreateCommand("update schema_versions set name = 'OldName.Server.Storage.Migrations.' || name")) await old.ExecuteNonQueryAsync(Ct);
         await Migrations.ApplyAsync(db, Ct);
-        Assert.Equal(5, await Scalar<long>(db, "select count(*) from schema_versions"));
+        Assert.Equal(6, await Scalar<long>(db, "select count(*) from schema_versions"));
     }
 
     [Fact]
@@ -195,6 +195,66 @@ public class StorageTests(PostgresFixture postgres)
             """)) await before.ExecuteNonQueryAsync(Ct);
         await Migrations.ApplyAsync(db, Ct);
         Assert.Equal(["latest", "only one"], (await new AlarmStore(db).OpenAsync(["d"], Ct)).Select(a => a.Message).Order());
+    }
+
+    [Fact]
+    public async Task APrivateDashboardStaysPrivateAndASharedOneBelongsToTheEngineers()
+    {
+        await using var db = await postgres.CreateDatabase();
+        await using (var users = db.CreateCommand("insert into users (name, password_hash, role) values ('vera', '', 'Viewer'), ('erik', '', 'Engineer'), ('anna', '', 'Admin')")) await users.ExecuteNonQueryAsync(Ct);
+        var store = new DashboardStore(db);
+        SavedDashboard New(string name, bool shared = false) => new(Guid.NewGuid(), name, "someone else", shared, 0, new() { Widgets = [new() { Type = WidgetType.AlarmList }] });
+        async Task<int> Save(SavedDashboard d, string user, Role role) => (await store.SaveAsync(d, role, new(user, ""), Ct))?.Status ?? 0;
+        async Task<string> Seen(string user) => string.Join(", ", (await store.ListAsync(user, Ct)).Select(d => $"{d.Name} of {d.Owner} v{d.Version}"));
+
+        var own = New("Veras page");
+        Assert.Equal(403, await Save(own with { Shared = true }, "vera", Role.Viewer));
+        Assert.Equal(0, await Save(own, "vera", Role.Viewer));
+        Assert.Equal(("Veras page of vera v1", "", ""), (await Seen("vera"), await Seen("erik"), await Seen("anna")));
+        Assert.Equal(404, await Save(own with { Version = 1, Name = "Taken over" }, "anna", Role.Admin));
+        Assert.Equal(404, (await store.DeleteAsync(own.Id, Role.Admin, new("anna", ""), Ct))?.Status);
+
+        var team = New("Team", shared: true);
+        Assert.Equal(0, await Save(team, "erik", Role.Engineer));
+        Assert.Equal(403, await Save(team with { Version = 1, Name = "Mine" }, "vera", Role.Viewer));
+        Assert.Equal(403, (await store.DeleteAsync(team.Id, Role.Viewer, new("vera", ""), Ct))?.Status);
+        Assert.Equal(0, await Save(team with { Version = 1, Name = "Team A" }, "anna", Role.Admin));
+        Assert.Equal(409, await Save(team with { Version = 1, Name = "Team B" }, "erik", Role.Engineer));   // he has not seen Anna's change
+        Assert.Equal(403, await Save(team with { Version = 2, Shared = false }, "anna", Role.Admin));       // it would vanish for everyone but Erik
+        Assert.Equal("Team A of erik v2, Veras page of vera v1", await Seen("vera"));
+
+        var accounts = new NetworkMonitor.Server.Security.Accounts(db, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<NetworkMonitor.Server.Security.Accounts>.Instance);
+        foreach (var name in new[] { "vera", "erik" }) Assert.Null(await accounts.DeleteAsync(name, new("anna", ""), Ct));
+        Assert.Equal("Team A of  v2", await Seen("anna"));
+        Assert.Equal(1, await Scalar<long>(db, "select count(*) from dashboards"));
+        Assert.Null(await store.DeleteAsync(team.Id, Role.Admin, new("anna", ""), Ct));
+        Assert.Equal(404, await Save(team with { Version = 2 }, "anna", Role.Admin));
+    }
+
+    [Theory]
+    [InlineData("""{ "columns": 4, "widgets": [{ "type": "AlarmList", "columnSpan": 5 }] }""")]   // it would never find a place on the page
+    [InlineData("""{ "columns": 0, "widgets": [] }""")]
+    [InlineData("""{ "columns": 4, "widgets": null }""")]
+    [InlineData("""{ "columns": 4, "widgets": [{ "type": "AlarmList", "match": null }] }""")]
+    [InlineData("""{ "columns": 4, "widgets": [{ "type": 99 }] }""")]
+    [InlineData("""{ "columns": 4, "widgets": [{ "type": "Chart" }] }""")]
+    public void ADashboardThatTheAppCouldNotShowIsRefused(string view) =>
+        Assert.NotNull(new SavedDashboard(Guid.NewGuid(), "Page", "", false, 0, System.Text.Json.JsonSerializer.Deserialize<ViewDef>(view, NmsJson.Options)!).Problem());
+
+    [Fact]
+    public async Task LogMessagesCanBeLimitedToDevicesAndUrgentOnes()
+    {
+        await using var db = await postgres.CreateDatabase();
+        await using (var events = db.CreateCommand("""
+            insert into events (id, time, device, kind, source, instance, text, value, count) values
+                (gen_random_uuid(), now() - interval '4 s', 'a', 'Log', '', '', 'a error', 3, 1), (gen_random_uuid(), now() - interval '3 s', 'a', 'Log', '', '', 'a info', 6, 1),
+                (gen_random_uuid(), now() - interval '2 s', 'b', 'Log', '', '', 'b error', 3, 1), (gen_random_uuid(), now() - interval '1 s', 'c', 'Log', '', '', 'c error', 2, 1)
+            """)) await events.ExecuteNonQueryAsync(Ct);
+        async Task<string> Find(List<string>? devices, int? level) => string.Join(", ", (await new EventStore(db).QueryAsync(new()
+            { Kinds = [EventKind.Log], From = DateTimeOffset.UtcNow.AddHours(-1), To = DateTimeOffset.UtcNow.AddHours(1), Devices = devices, LogLevel = level }, [], Ct)).Items.Select(e => e.Text));
+        Assert.Equal("c error, b error, a info, a error", await Find(null, null));
+        Assert.Equal("b error, a error", await Find(["a", "b"], 3));
+        Assert.Equal("", await Find([], 3));
     }
 
     [Fact]

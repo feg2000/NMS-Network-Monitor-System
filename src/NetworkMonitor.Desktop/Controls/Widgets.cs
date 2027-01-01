@@ -38,7 +38,7 @@ public sealed class HistoryChart : Control, ILive
             var devices = _state.Matching(_widget.Match).Where(d => _state.TypeOf(d)?.Metrics.Any(m => m.Id == _metric) == true)
                 .Select(d => d.Id).Take(MaxLines).ToList();
             if (devices.Count > 0)
-                foreach (var s in await _state.Client.GetHistoryAsync(_metric, devices, _widget.RangeMinutes))
+                foreach (var s in (await _state.Client.GetHistoryAsync(_metric, devices, _widget.RangeMinutes)).Where(s => _widget.Shows(s.Instance)))
                     _lines[(s.Device, s.Instance)] = s.Points;
             _problem = null;
         }
@@ -52,12 +52,11 @@ public sealed class HistoryChart : Control, ILive
         if (!_loading)
         {
             var oldest = DateTimeOffset.UtcNow.AddMinutes(-_widget.RangeMinutes);
-            foreach (var d in _state.Matching(_widget.Match))
-                foreach (var v in d.Values.Where(v => v.Metric == _metric))
-                {
-                    if (!_lines.TryGetValue((d.Id, v.Instance), out var points)) _lines[(d.Id, v.Instance)] = points = [];
-                    if (points.Count == 0 || v.Time > points[^1].Time) points.Add(new(v.Time, v.Value, v.Value, v.Value));
-                }
+            foreach (var (d, v) in _state.Readings(_widget))
+            {
+                if (!_lines.TryGetValue((d.Id, v.Instance), out var points)) _lines[(d.Id, v.Instance)] = points = [];
+                if (points.Count == 0 || v.Time > points[^1].Time) points.Add(new(v.Time, v.Value, v.Value, v.Value));
+            }
             foreach (var points in _lines.Values) points.RemoveAll(p => p.Time < oldest);
         }
         InvalidateVisual();
@@ -158,7 +157,7 @@ public sealed class GaugeBars : Control, ILive
 
     protected override Size MeasureOverride(Size available)
     {
-        _values = [.. _state.Matching(_widget.Match).SelectMany(d => d.Values.Where(v => v.Metric == _widget.Metric).Select(v => (d, v)))];
+        _values = [.. _state.Readings(_widget)];
         var width = double.IsInfinity(available.Width) ? 800 : available.Width;
         return new(width, Math.Ceiling(_values.Count / Math.Max(1, Math.Floor(width / Cell))) * Row);
     }
@@ -193,11 +192,13 @@ public sealed class Dashboard : UserControl, ILive
     private readonly List<ILive> _live = [];
     private readonly AppState _state;
     private readonly ViewDef _view;
+    private readonly Func<WidgetDef, Control>? _tools;
     private PaneStack _stack = new();
 
-    public Dashboard(AppState state, ViewDef view)
+    /// <param name="tools">While the page is being edited: what to show beside the title of each widget.</param>
+    public Dashboard(AppState state, ViewDef view, Func<WidgetDef, Control>? tools = null)
     {
-        (_state, _view) = (state, view);
+        (_state, _view, _tools) = (state, view, tools);
         Build();
     }
 
@@ -225,7 +226,7 @@ public sealed class Dashboard : UserControl, ILive
         for (var i = 0; i < parts.Count; i++)
         {
             var (part, isLast, pane) = (parts[i], i == parts.Count - 1, $"{_view.Id}/{i + 1} of {parts.Count}");
-            var fills = isLast && part.Any(p => p.Widget.Type is WidgetType.AlarmList or WidgetType.Topology or WidgetType.Chart);
+            var fills = isLast && part.Any(p => p.Widget.Type is WidgetType.AlarmList or WidgetType.Topology or WidgetType.Chart or WidgetType.Logs);
             var height = isLast ? null : _state.Panes[pane];
             var rows = part.Max(p => p.Row + p.Widget.RowSpan) - part[0].Row;
             double least = part.Max(p => p.Widget.Type == WidgetType.AlarmList ? 190 : 150 * p.Widget.RowSpan);
@@ -256,8 +257,10 @@ public sealed class Dashboard : UserControl, ILive
 
             var content = Create(_state, w);
             _live.Add((ILive)content);
-            placed.Add(new(w, content, Ui.Card(w.Type is WidgetType.DeviceOverview or WidgetType.Gauge
-                ? new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } : content, w.Title), row, column));
+            Control inner = w.Type is WidgetType.DeviceOverview or WidgetType.Gauge
+                ? new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } : content;
+            inner.IsHitTestVisible = _tools is null;   // a click while editing must not open a device
+            placed.Add(new(w, content, Ui.Card(inner, w.Title, _tools?.Invoke(w)), row, column));
         }
         return placed;
     }
@@ -275,20 +278,22 @@ public sealed class Dashboard : UserControl, ILive
             Grid.SetRowSpan(card, w.RowSpan);
             Grid.SetColumnSpan(card, w.ColumnSpan);
             if (stretch) content.MinHeight = 0;
-            else if (w.RowSpan > 1 && w.Type is WidgetType.Chart or WidgetType.Topology) card.MinHeight = 150 * w.RowSpan;
+            else if (w.RowSpan > 1 && w.Type is WidgetType.Chart or WidgetType.Topology or WidgetType.Logs) card.MinHeight = 150 * w.RowSpan;
             if (content is Views.AlarmList alarms) alarms.Fill = stretch;
+            if (content is Views.LogList logs) logs.MaxHeight = stretch ? double.PositiveInfinity : 150 * w.RowSpan - 40;
             grid.Children.Add(card);
         }
         return grid;
     }
 
-    private static Control Create(AppState state, WidgetDef w) => w.Type switch
+    public static Control Create(AppState state, WidgetDef w) => w.Type switch
     {
         WidgetType.DeviceOverview => new DeviceOverview(state, w),
         WidgetType.Topology => new TopologyDiagram(state, w),
         WidgetType.Chart => new HistoryChart(state, w),
         WidgetType.Gauge => new GaugeBars(state, w),
         WidgetType.AlarmList => new Views.AlarmList(state, w.Match, compact: true),
+        WidgetType.Logs => new Views.LogList(state, w),
         _ => new ReadingTable(state, w),
     };
 
@@ -319,7 +324,7 @@ public sealed class ReadingTable : UserControl, ILive
 
     public void Refresh()
     {
-        var rows = _state.Matching(_widget.Match).SelectMany(d => d.Values.Where(v => v.Metric == _widget.Metric).Select(v => (Device: d, Value: v))).ToList();
+        var rows = _state.Readings(_widget).ToList();
         if (_widget.Type == WidgetType.Stat && rows.Count == 1)
         {
             Content = Ui.Text(DeviceRules.Format(_state.Metric(rows[0].Device, _widget.Metric!), rows[0].Value.Value), 30, bold: true);

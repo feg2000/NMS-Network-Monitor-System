@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 
@@ -27,13 +28,20 @@ public static class Ui
         TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
     };
 
-    public static Border Card(Control content, string? title = null)
+    public static Border Card(Control content, string? title = null, Control? tools = null)
     {
         Control inner = content;
-        if (title is { Length: > 0 })
+        if (title is { Length: > 0 } || tools is not null)
         {
             var dock = new DockPanel();
-            var heading = Text(title, 14, Palette.Muted, bold: true);
+            Control heading = Text(title ?? "", 14, Palette.Muted, bold: true);
+            if (tools is not null)
+            {
+                var bar = new DockPanel();
+                DockPanel.SetDock(tools, Dock.Right);
+                bar.Children.AddRange([tools, heading]);
+                heading = bar;
+            }
             heading.Margin = new(0, 0, 0, 8);
             DockPanel.SetDock(heading, Dock.Top);
             dock.Children.Add(heading);
@@ -58,6 +66,21 @@ public static class Ui
         var button = new Button { Content = text, VerticalAlignment = VerticalAlignment.Center };
         if (primary) button.Classes.Add("accent");
         button.Click += (_, _) => action();
+        return button;
+    }
+
+    /// <summary>A small button with a picture. Its name is a tooltip and is read aloud by screen readers.</summary>
+    public static Button IconButton(string name, string icon, Action action)
+    {
+        var button = new Button
+        {
+            Content = new PathIcon { Data = Geometry.Parse(icon), Width = 12, Height = 12, Foreground = Palette.Text },
+            Padding = new(6), Background = Palette.PanelLight, VerticalAlignment = VerticalAlignment.Center,
+        };
+        button.PropertyChanged += (_, e) => { if (e.Property == InputElement.IsEnabledProperty) button.Opacity = button.IsEnabled ? 1 : 0.35; };
+        button.Click += (_, _) => action();
+        ToolTip.SetTip(button, name);
+        Avalonia.Automation.AutomationProperties.SetName(button, name);
         return button;
     }
 

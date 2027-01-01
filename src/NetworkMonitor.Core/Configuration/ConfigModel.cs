@@ -553,7 +553,7 @@ public sealed class EventRuleDef
 }
 
 public enum ViewType { Dashboard, Map, Alarms, Devices, Events }
-public enum WidgetType { Stat, Gauge, Chart, Table, AlarmList, DeviceOverview, Topology }
+public enum WidgetType { Stat, Gauge, Chart, Table, AlarmList, DeviceOverview, Topology, Logs }
 public enum DeviceGrouping { None, Site, Type, Tag, Status }
 
 public sealed class ViewDef
@@ -582,11 +582,18 @@ public sealed class WidgetDef
     public WidgetType Type { get; set; } = WidgetType.Stat;
     public MatchDef Match { get; set; } = new();
     public string? Metric { get; set; }
+
+    /// <summary>Only these rows of a table, such as port names. Empty means all.</summary>
+    public List<string> Instances { get; set; } = [];
     public int ColumnSpan { get; set; } = 1;
     public int RowSpan { get; set; } = 1;
     public double? Min { get; set; }
     public double? Max { get; set; }
     public double RangeMinutes { get; set; } = 15;
+
+    /// <summary>Logs: only messages that contain this text, and only this level or worse.</summary>
+    public string? LogText { get; set; }
+    public string? LogLevel { get; set; }
 
     // Device overview: one tile per matching device, with connected/total counts per group.
     public DeviceGrouping GroupBy { get; set; } = DeviceGrouping.Site;
@@ -597,6 +604,9 @@ public sealed class WidgetDef
 
     /// <summary>Topology: write the port name at each end of a link.</summary>
     public bool ShowPorts { get; set; } = true;
+
+    public bool NeedsMetric() => Type is WidgetType.Stat or WidgetType.Gauge or WidgetType.Chart or WidgetType.Table;
+    public bool Shows(string instance) => Instances.Count == 0 || Instances.Any(i => PortNames.Same(i, instance));
 }
 
 public sealed class MapPathDef

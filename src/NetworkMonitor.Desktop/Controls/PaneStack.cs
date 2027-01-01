@@ -9,7 +9,7 @@ using NetworkMonitor.Core;
 
 namespace NetworkMonitor.Desktop.Controls;
 
-/// <summary>Heights that someone gave to the parts of a page. They belong to this person on this computer.</summary>
+/// <summary>Heights that someone gave to the parts of a page, and the order of their menu. They belong to this person on this computer.</summary>
 public sealed class PaneSizes(string? file = null)
 {
     private readonly Dictionary<string, double> _heights = Load(file);
@@ -21,6 +21,21 @@ public sealed class PaneSizes(string? file = null)
     {
         if (height is { } h) _heights[pane] = Math.Round(h);
         else _heights.Remove(pane);
+        Save();
+    }
+
+    /// <summary>The order that someone gave to a list, or nothing if they never changed it.</summary>
+    public List<string> Order(string list) => [.. _heights.Where(h => h.Key.StartsWith(list + "/")).OrderBy(h => h.Value).Select(h => h.Key[(list.Length + 1)..])];
+
+    public void SetOrder(string list, IReadOnlyList<string> ids)
+    {
+        foreach (var id in Order(list)) _heights.Remove($"{list}/{id}");
+        for (var i = 0; i < ids.Count; i++) _heights[$"{list}/{ids[i]}"] = i;
+        Save();
+    }
+
+    private void Save()
+    {
         if (file is null) return;
         try
         {
