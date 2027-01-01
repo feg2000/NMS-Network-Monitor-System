@@ -126,7 +126,8 @@ wait until an engineer approves them on their page.
 Limits: a basic switch may know only the hardware address of a device. Its IP address then has to come from the router,
 so start Discover from the router once if it supports SNMP. Devices behind an unmanaged switch are reported as a
 warning, because their wiring is unknown. Devices that only speak OpenMetrics have to be configured. On Linux, the
-server needs permission to use ping (`net.ipv4.ping_group_range` or `CAP_NET_RAW`), and the ICU libraries.
+server needs `ping` (package `iputils` or `iputils-ping`) or the right to send pings itself (`CAP_NET_RAW`), and the ICU
+libraries.
 
 In the network diagram, a link is green when it is up, red when the device or port at either end is down, and grey when
 its state is unknown. The labels are port names; set `showPorts: false` on a `topology` widget to hide them. A dashed

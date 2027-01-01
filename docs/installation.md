@@ -18,6 +18,7 @@ You need:
 - **PostgreSQL**, tested with version 18. All servers share it, so make it highly available and back it up.
 - **A certificate for each server**, trusted by the other servers and by the PCs with the app.
 - **Read-only SNMP access** to your devices, preferably SNMPv3.
+- **On Linux servers, `ping` and the ICU libraries.** Most systems have both; very small ones may not. See [Linux](#linux).
 
 Correct time on all servers matters, so use NTP.
 
@@ -152,7 +153,16 @@ Start-Service NetworkMonitor
 
 ### Linux
 
-Copy the folder `server` to `/opt/network-monitor`. The server needs the ICU libraries (`libicu` on most systems).
+Copy the folder `server` to `/opt/network-monitor`. The server needs `ping`, to watch devices that do not
+answer SNMP, and the ICU libraries. Check with `command -v ping`, and install what is missing:
+
+```bash
+sudo apt install iputils-ping libicu-dev   # Debian, Ubuntu
+sudo dnf install iputils libicu            # Fedora, Red Hat
+sudo zypper install iputils libicu         # openSUSE, SUSE
+```
+
+Then prepare the account and the files:
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin nms

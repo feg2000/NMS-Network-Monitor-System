@@ -25,7 +25,7 @@ All tests take about six minutes. While working, run one group, such as:
 dotnet tests\NetworkMonitor.Tests\bin\Debug\net10.0\NetworkMonitor.Tests.dll -class NetworkMonitor.Tests.DesktopTests
 ```
 
-`tools\run-demo.ps1` shows your change in the app. The [README](README.md#how-it-fits-together) explains the projects.
+`tools\run-demo.ps1`, or `tools/run-demo.sh` on Linux, shows your change in the app. The [README](README.md#how-it-fits-together) explains the projects.
 
 ## Send a pull request
 

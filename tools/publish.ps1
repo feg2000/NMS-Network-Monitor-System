@@ -48,9 +48,10 @@ foreach ($runtime in $Runtimes) {
     Copy-Item (Join-Path $root 'LICENSE') (Join-Path $folder 'LICENSE.txt')
     Write-Notices (Join-Path $folder 'THIRD-PARTY-NOTICES.txt')
 
+    $scripts = if ($runtime -like 'win-*') { 'ps1' } else { 'sh' }
+    New-Item -ItemType Directory (Join-Path $folder 'tools') | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot "run-demo.$scripts"), (Join-Path $PSScriptRoot "get-postgres.$scripts") (Join-Path $folder 'tools')
     if ($runtime -like 'win-*') {
-        New-Item -ItemType Directory (Join-Path $folder 'tools') | Out-Null
-        Copy-Item (Join-Path $PSScriptRoot 'run-demo.ps1'), (Join-Path $PSScriptRoot 'get-postgres.ps1') (Join-Path $folder 'tools')
         foreach ($demo in @(@('Run office demo', 'office'), @('Run airport demo', 'airport'))) {
             [IO.File]::WriteAllText((Join-Path $folder "$($demo[0]).cmd"), "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0tools\run-demo.ps1`" -Sample $($demo[1])`r`nif errorlevel 1 pause`r`n")
         }

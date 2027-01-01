@@ -60,8 +60,8 @@ public sealed class ClusterMembership(NpgsqlDataSource db, Func<NodeInfo> descri
             await heartbeat.ExecuteNonQueryAsync(ct);
 
         var nodes = new List<NodeInfo>();
-        await using (var live = Command(connection,
-            "select id, url, version, config_hash from nodes where last_seen > now() - $1 order by id", lease))
+        await using (var live = Command(connection,   // itself too, even if the heartbeat above took longer than the lease
+            "select id, url, version, config_hash from nodes where last_seen > now() - $1 or id = $2 order by id", lease, Self.Id))
         await using (var reader = await live.ExecuteReaderAsync(ct))
             while (await reader.ReadAsync(ct))
                 nodes.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));

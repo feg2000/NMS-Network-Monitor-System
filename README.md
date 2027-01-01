@@ -10,8 +10,8 @@ It only monitors. It has no function that changes a device.
 
 ![An airport people mover with four moving vehicles](docs/images/airport-map.png)
 
-*The airport sample: vehicles move along the map while their stations, radios and UPS units are monitored. It is the same
-program as below, adapted by configuration alone.*
+*The airport sample: vehicles move along the map while their stations, radios and UPS units are monitored. The radio in
+Terminal 3 has just stopped answering. It is the same program as below, adapted by configuration alone.*
 
 ![The network behind it, with one link down](docs/images/airport-network.png)
 
@@ -35,20 +35,22 @@ in a row of their own, because they are reached by radio and not through a switc
 
 ## Try the demo
 
-Everything runs on your Windows PC with simulated devices.
+Everything runs on your own computer, Windows or Linux, with simulated devices. Get the file for your system from
+[Releases](https://github.com/feg2000/NMS-Network-Monitor-System/releases) and extract it.
 
-**Download:** get the `win-x64` file from [Releases](https://github.com/feg2000/NMS-Network-Monitor-System/releases), extract it, and start **Run office demo**, or
-**Run airport demo** for the vehicles.
+**Windows:** start **Run office demo**, or **Run airport demo** for the vehicles.
+
+**Linux:** run `bash tools/run-demo.sh` in the folder, or `bash tools/run-demo.sh --sample airport`.
 
 **Or build it yourself** with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
 
 ```powershell
 git clone https://github.com/feg2000/NMS-Network-Monitor-System.git
 cd NMS-Network-Monitor-System
-powershell -ExecutionPolicy Bypass -File tools\run-demo.ps1
+powershell -ExecutionPolicy Bypass -File tools\run-demo.ps1   # on Linux: bash tools/run-demo.sh
 ```
 
-Add `-Sample airport` for the vehicles. The [demo guide](docs/demo.md) shows what to try.
+The [demo guide](docs/demo.md) shows what to try.
 
 ## Documentation
 
@@ -87,7 +89,6 @@ database server, set `NMS_TEST_DATABASE`.
 ## Not done yet
 
 - Installers and signed builds
-- A demo script for Linux
 - SNMP informs
 - Trying it with real equipment, a long soak test, and an independent security review. Do these before live use.
 

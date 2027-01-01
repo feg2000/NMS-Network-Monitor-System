@@ -42,3 +42,11 @@ jobs:
           global-json-file: global.json
       - run: dotnet build NetworkMonitor.slnx
       - run: dotnet test --project tests/NetworkMonitor.Tests --no-build
+      - name: The demo script starts and stops
+        timeout-minutes: 5
+        run: |
+          bash tools/run-demo.sh --no-desktop > demo.log 2>&1 & demo=$!
+          until grep -q 'Sign in as' demo.log; do kill -0 $demo || { cat demo.log; exit 1; }; sleep 1; done
+          curl -fsS http://127.0.0.1:5080/health/ready http://127.0.0.1:5081/health/ready
+          kill $demo; wait $demo || true
+          if pgrep -fl 'NetworkMonitor|55432'; then echo 'Something still runs.'; exit 1; fi

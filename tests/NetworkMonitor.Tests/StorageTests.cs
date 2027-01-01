@@ -85,6 +85,23 @@ public class StorageTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task ServerCountsItselfWhenItsHeartbeatTookLongerThanTheLease()
+    {
+        await using var db = await postgres.CreateDatabase();
+        var node = Node(db, "a");
+        await node.JoinAsync(Ct);
+        await using (var slow = db.CreateCommand("""
+            create function late() returns trigger language plpgsql as 'begin new.last_seen = now() - interval ''1 hour''; return new; end';
+            create trigger late before insert or update on nodes for each row execute function late();
+            """))
+            await slow.ExecuteNonQueryAsync(Ct);
+
+        await node.TickAsync(Ct);
+        Assert.Equal(9, node.Owned.Count);
+        Assert.Equal("a", Assert.Single(node.LiveNodes).Id);
+    }
+
+    [Fact]
     public async Task AcknowledgementSurvivesALaterSaveAndRetriesDoNotRepeatNotifications()
     {
         await using var db = await postgres.CreateDatabase();
