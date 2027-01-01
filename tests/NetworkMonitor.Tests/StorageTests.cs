@@ -31,7 +31,7 @@ public class StorageTests(PostgresFixture postgres)
     {
         await using var db = await postgres.CreateDatabase();
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Migrations.ApplyAsync(db, Ct)));
-        Assert.Equal(6, await Scalar<long>(db, "select count(*) from schema_versions"));
+        Assert.Equal(7, await Scalar<long>(db, "select count(*) from schema_versions"));
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public class StorageTests(PostgresFixture postgres)
         await using var db = await postgres.CreateDatabase();
         await using (var old = db.CreateCommand("update schema_versions set name = 'OldName.Server.Storage.Migrations.' || name")) await old.ExecuteNonQueryAsync(Ct);
         await Migrations.ApplyAsync(db, Ct);
-        Assert.Equal(6, await Scalar<long>(db, "select count(*) from schema_versions"));
+        Assert.Equal(7, await Scalar<long>(db, "select count(*) from schema_versions"));
     }
 
     [Fact]
@@ -82,6 +82,34 @@ public class StorageTests(PostgresFixture postgres)
         Assert.Equal(0, await Scalar<long>(db, "select (select count(*) from alarms) + (select count(*) from outbox)"));
         Assert.True(await store.SaveAsync(new(NewAlarm(), AlarmEvent.Raised, true, 0, standby.Owned[0]), ["email"], TimeSpan.Zero, Ct));
         Assert.Equal(1, await Scalar<long>(db, "select count(*) from outbox"));
+    }
+
+    [Fact]
+    public async Task AStoppedServerIsToldFromAFailedOneAndBothCanBeRemoved()
+    {
+        await using var db = await postgres.CreateDatabase();
+        ClusterMembership a = Node(db, "a", lease: 1), stopped = Node(db, "stopped", lease: 1), failed = Node(db, "failed", lease: 1);
+        await a.JoinAsync(Ct);
+        foreach (var node in new[] { stopped, failed, a }) await node.TickAsync(Ct);
+        async Task<string> Seen()
+        {
+            await a.TickAsync(Ct);
+            return string.Join(", ", a.Known.Select(n => $"{n.Info.Id} {(n.IsLive ? "live" : n.IsStopped ? "stopped" : "failed")}"));
+        }
+        Task<Refusal?> Remove(string id) => ClusterMembership.RemoveAsync(db, id, 1, new("anna", ""), Ct);
+
+        Assert.Equal("a live, failed live, stopped live", await Seen());
+        await stopped.LeaveAsync(Ct);
+        await Task.Delay(1500, Ct);
+        Assert.Equal("a live, failed failed, stopped stopped", await Seen());
+        Assert.All(a.Known, n => Assert.InRange(DateTimeOffset.UtcNow - n.LastSeen!.Value, TimeSpan.FromSeconds(-1), TimeSpan.FromSeconds(10)));
+
+        Assert.Equal((409, 404), ((await Remove("a"))!.Status, (await Remove("unknown"))!.Status));
+        Assert.Null(await Remove("failed"));
+        Assert.Null(await Remove("stopped"));
+        Assert.Equal("a live", await Seen());
+        await stopped.TickAsync(Ct);   // started again after all
+        Assert.Equal("a live, stopped live", await Seen());
     }
 
     [Fact]

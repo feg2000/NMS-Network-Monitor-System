@@ -55,6 +55,14 @@ public class ConfigLoaderTests
         Assert.Equal("A010", result.Config.Devices[1].Attributes["asset"]);
     }
 
+    [Fact]
+    public void AFailedServerIsAnAlarmUnlessTheFilesSayOtherwise()
+    {
+        var rule = Assert.Single(Load("notificationChannels: [{ id: popup, name: p, type: desktop }]").Config.EventRules);
+        Assert.Equal((NmsEvent.ServerFailed, "major", "popup"), (rule.Event, rule.Severity, Assert.Single(rule.Notify)));
+        Assert.False(Assert.Single(Load("eventRules: [{ id: mine, event: serverFailed, enabled: false, severity: major }]").Config.EventRules).Enabled);
+    }
+
     [Theory]
     [InlineData("devices: [{ id: a, type: sw, address: x, credential: c, adress: y }]", "adress")]
     [InlineData("devices: [{ id: a, type: nope, address: x, credential: c }]", "Unknown device type 'nope'")]

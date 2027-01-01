@@ -49,4 +49,4 @@ jobs:
           until grep -q 'Sign in as' demo.log; do kill -0 $demo || { cat demo.log; exit 1; }; sleep 1; done
           curl -fsS http://127.0.0.1:5080/health/ready http://127.0.0.1:5081/health/ready
           kill $demo; wait $demo || true
-          if pgrep -fl 'NetworkMonitor|55432'; then echo 'Something still runs.'; exit 1; fi
+          if pgrep -fl 'NetworkMonitor|25432'; then echo 'Something still runs.'; exit 1; fi

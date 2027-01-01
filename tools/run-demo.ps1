@@ -15,7 +15,7 @@ $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
 if (-not $dotnet) { $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe' }
 
 # Without this check, the servers would use whatever database is already on the port.
-$inUse = @(Get-NetTCPConnection -State Listen -LocalPort 5080, 5081, 55432 -ErrorAction SilentlyContinue).LocalPort | Sort-Object -Unique
+$inUse = @(Get-NetTCPConnection -State Listen -LocalPort 5080, 5081, 25432 -ErrorAction SilentlyContinue).LocalPort | Sort-Object -Unique
 if ($inUse) { throw "Port $($inUse -join ', ') is in use. If a demo is already running, close its app first." }
 
 & (Join-Path $PSScriptRoot 'get-postgres.ps1')
@@ -45,9 +45,9 @@ function Start-Part($name, $project, $arguments = @()) {
     Start-Process $program[0] @more -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logs "$name.log") -RedirectStandardError (Join-Path $logs "$name.err.log")
 }
 try {
-    Start-Process (Join-Path $bin 'pg_ctl.exe') -ArgumentList "-D `"$data`" -l `"$(Join-Path $logs 'database.log')`" -o `"-p 55432 -h 127.0.0.1`" start" -WindowStyle Hidden
+    Start-Process (Join-Path $bin 'pg_ctl.exe') -ArgumentList "-D `"$data`" -l `"$(Join-Path $logs 'database.log')`" -o `"-p 25432 -h 127.0.0.1`" start" -WindowStyle Hidden
     $started += Start-Part 'simulator' 'Simulator' @("`"$(Join-Path $root "samples\simulated\$Sample.yaml")`"")
-    $env:NMS_DATABASE = 'Host=127.0.0.1;Port=55432;Username=postgres;Database=postgres'
+    $env:NMS_DATABASE = 'Host=127.0.0.1;Port=25432;Username=postgres;Database=postgres'
     $env:NMS_CLUSTER_KEY = New-Secret
     $env:NMS_ADMIN_PASSWORD = $password
     $env:NMS_CONFIG = $config

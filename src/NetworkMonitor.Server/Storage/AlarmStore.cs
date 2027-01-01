@@ -133,6 +133,16 @@ public sealed class AlarmStore(NpgsqlDataSource db)
         return await Read(command, ct);
     }
 
+    /// <summary>Servers with an open alarm, also those that were removed in the meantime.</summary>
+    public async Task<List<string>> ServersWithAlarmsAsync(CancellationToken ct)
+    {
+        await using var command = db.CreateCommand($"select distinct device from alarms where is_open and device like '{ServerAlarms.Prefix}%'");
+        await using var r = await command.ExecuteReaderAsync(ct);
+        var found = new List<string>();
+        while (await r.ReadAsync(ct)) found.Add(r.GetString(0));
+        return found;
+    }
+
     public async Task<List<Alarm>> HistoryAsync(DateTimeOffset before, int limit, CancellationToken ct)
     {
         await using var command = db.CreateCommand($"select {Columns} from alarms where raised_at < $1 order by raised_at desc limit $2");

@@ -237,7 +237,7 @@ Copy the folder `desktop` to each operator PC, and list all servers in `desktop.
 }
 ```
 
-Start `NetworkMonitor.Desktop.exe`, or on Linux `NetworkMonitor.Desktop` after `chmod +x NetworkMonitor.Desktop`. The app uses one server and changes to the next when that one fails. For a wall
+Start `NetworkMonitor.Desktop.exe`, or on Linux `NetworkMonitor.Desktop` after `chmod +x NetworkMonitor.Desktop`. The app uses one server and changes to the next when that one fails, so list them all. For a wall
 screen, set `fullScreen` to `true` and `startView` to the id of a page in `views.yaml`.
 
 ## 7. Add accounts
@@ -306,7 +306,17 @@ This has been tested with a simulated provider, not yet with the products named 
 first one updates the database. An older version may not work with an updated database, so going back means restoring
 the backup.
 
-**Watch the monitoring itself:** let another system check `/health/ready` on every server.
+**Watch the servers themselves:** the app shows at the top right how many servers are working, such as *2 of 2 servers*.
+Click it to see each of them. When a server fails, the others raise an alarm after about 20 seconds (two times
+`leaseSeconds`), which goes to your notification channels like any other. A server that you stop normally is listed as
+stopped, without an alarm. After replacing a server, an administrator can remove the old one from the list.
+
+![The list of servers, one of which does not respond](images/servers.png)
+
+To change the alarm, for example its severity or who is told, edit the rule with `event: serverFailed` in `alarms.yaml`.
+Without such a rule, a standard one applies; with `enabled: false`, there is no alarm.
+
+If all servers fail at once, nobody is left to tell you. For that, let another system check `/health/ready` on every server.
 
 **Disk space:** see [Size](configuration.md#size). Adjust `storage` in `system.yaml`.
 

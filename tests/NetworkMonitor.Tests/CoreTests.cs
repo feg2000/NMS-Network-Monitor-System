@@ -105,6 +105,24 @@ public class CoreTests
     }
 
     [Fact]
+    public void AnAlarmAboutAServerEndsWhenItIsBackAndNotWhenItIsAcknowledged()
+    {
+        var engine = new AlarmEngine();
+        NmsConfig config = new() { System = new(), EventRules = [new() { Id = "s", Event = NmsEvent.ServerFailed, Severity = "x", Notify = ["mail"] }] };
+        engine.Configure(config, T0);
+        engine.SetServer("nms-b", hasFailed: true, T0);
+        engine.SetServer("nms-b", hasFailed: true, T0.AddSeconds(2));
+        engine.Configure(config, T0);   // it is not a device, but that must not end its alarm
+        var alarm = Assert.Single(engine.Current());
+        Assert.Equal(("server:nms-b", "Server nms-b is not responding", "mail"), (alarm.Device, alarm.Message, Assert.Single(alarm.Channels)));
+
+        Assert.True(engine.Acknowledge(alarm.Device, alarm.Id, "op", T0.AddMinutes(1)));
+        Assert.Null(Assert.Single(engine.Current()).ClearedAt);
+        engine.SetServer("nms-b", hasFailed: false, T0.AddMinutes(2));
+        Assert.Empty(engine.Current());
+    }
+
+    [Fact]
     public void TakingOverADeviceDoesNotRaiseItsOpenAlarmAgain()
     {
         AlarmRuleDef rule = new() { Id = "r", Metric = "m", When = Comparison.Equal, Value = 1, Severity = "minor" };

@@ -108,6 +108,15 @@ public static partial class ConfigLoader
                 Id = ConfigValidator.PingType, Name = "Ping only", Protocol = Protocol.Ping,
                 Metrics = [new() { Id = "ping-time", Name = "Ping time", Unit = "ms", Decimals = 0, Deadband = 5 }],
             });
+
+        // Losing a server must not go unnoticed only because the files are older than this alarm. A rule for it in the files replaces this one.
+        if (merged.EventRules.All(r => r.Event != NmsEvent.ServerFailed) && merged.EventRules.All(r => r.Id != ServerAlarms.Rule)
+            && merged.Severities.OrderByDescending(s => s.Rank).Take(2).LastOrDefault() is { } severity)
+            merged.EventRules.Add(new()
+            {
+                Id = ServerAlarms.Rule, Name = "Server failed", Event = NmsEvent.ServerFailed, Severity = severity.Id,
+                Notify = [.. merged.NotificationChannels.Where(c => c.Type == ChannelType.Desktop).Select(c => c.Id)],
+            });
         ManagedConfig.Apply(merged, managed ?? new(), issues);
         issues.AddRange(ConfigValidator.Validate(merged));
         return new(merged, issues);

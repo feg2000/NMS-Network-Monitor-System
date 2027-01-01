@@ -67,7 +67,30 @@ public sealed record Alarm
     public Guid? PartOf { get; init; }
 }
 
-public sealed record NodeStatus(string Id, bool Online, int Shards, bool SameConfig);
+public enum ServerState { Working, NoLink, Stopped, Failed }
+
+/// <param name="Online">The server that reports this has a working link to it.</param>
+/// <param name="Devices">How many devices it polls.</param>
+/// <param name="LastSeen">When it last reported to the database, or when it was stopped. Null if that is not known.</param>
+public sealed record NodeStatus(string Id, bool Online, int Shards, bool SameConfig, ServerState State = ServerState.Working,
+    int Devices = 0, string Url = "", string Version = "", DateTimeOffset? LastSeen = null)
+{
+    /// <summary>After this time, a server that is gone is taken for one that was given up.</summary>
+    public static readonly TimeSpan GivenUp = TimeSpan.FromDays(7);
+
+    public bool IsExpected(DateTimeOffset now) => State is ServerState.Working or ServerState.NoLink || LastSeen > now - GivenUp;
+}
+
+/// <summary>Alarms about the monitoring servers themselves. Where other alarms name a device, these name the server.</summary>
+public static class ServerAlarms
+{
+    public const string Rule = "server-failed";
+    public const string Prefix = "server:";
+
+    public static string IdOf(string server) => Prefix + server;
+    public static bool Is(string device) => device.StartsWith(Prefix, StringComparison.Ordinal);
+    public static string NameOf(string device) => device[Prefix.Length..];
+}
 
 /// <summary>What a screen wants to follow. Status of every device is always included.</summary>
 public sealed record WatchRequest

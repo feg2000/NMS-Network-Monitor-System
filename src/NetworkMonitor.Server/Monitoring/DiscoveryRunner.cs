@@ -445,7 +445,7 @@ public sealed class DiscoveryRunner(ConfigStore config, NpgsqlDataSource db, IHo
             var alarm = new Alarm
             {
                 Key = $"{rule.Id}|{device.Id}|", Rule = rule.Id, Device = device.Id, Severity = rule.Severity, RaisedAt = DateTimeOffset.UtcNow,
-                Message = rule.Message.Replace("{device}", device.Name).Replace("{address}", device.Address.Length > 0 ? device.Address : "no IP address yet")
+                Message = rule.Text().Replace("{device}", device.Name).Replace("{address}", device.Address.Length > 0 ? device.Address : "no IP address yet")
                     .Replace("{site}", current.Config.Sites.FirstOrDefault(s => s.Id == device.Site)?.Name ?? device.Site ?? "")
                     .Replace("{parent}", parent ?? "unknown").Replace("{port}", port.Length > 0 ? port : "unknown"),
             };

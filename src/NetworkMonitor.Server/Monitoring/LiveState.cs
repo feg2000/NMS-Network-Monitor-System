@@ -78,6 +78,9 @@ public sealed class LiveState
 
     public DeviceStatus? Find(string id) => _devices.GetValueOrDefault(id)?.Status;
     public IEnumerable<DeviceStatus> All => _devices.Values.Select(e => e.Status);
+
+    /// <summary>How many devices each server polls.</summary>
+    public Dictionary<string, int> CountByServer() => _devices.Values.GroupBy(e => e.Source).ToDictionary(g => g.Key, g => g.Count());
     public bool IsDown(string id) => Find(id)?.Connected == false;
 
     public IReadOnlyList<Alarm> Alarms => _alarms;
@@ -101,7 +104,7 @@ public sealed class LiveState
             if (_alarmsByNode.TryRemove(node, out var left)) HandOver(left, now, own: false);
         var reported = _alarmsByNode.Values.SelectMany(a => a).Select(a => a.Id).ToHashSet();
         foreach (var (id, item) in _changingHands)
-            if (item.Until < now || reported.Contains(id) || !config.Devices.ContainsKey(item.Alarm.Device)) _changingHands.TryRemove(id, out _);
+            if (item.Until < now || reported.Contains(id) || !config.Devices.ContainsKey(item.Alarm.Device) && !ServerAlarms.Is(item.Alarm.Device)) _changingHands.TryRemove(id, out _);
 
         // During a handover two servers can briefly list the same alarm.
         var merged = _alarmsByNode.Values.SelectMany(a => a).Concat(_changingHands.Values.Select(c => c.Alarm)).GroupBy(a => a.Id)

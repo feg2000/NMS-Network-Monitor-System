@@ -56,6 +56,7 @@ public interface INmsClient
     Task<List<SavedDashboard>> GetDashboardsAsync();
     Task SaveDashboardAsync(SavedDashboard dashboard);
     Task DeleteDashboardAsync(Guid dashboard);
+    Task RemoveServerAsync(string server);
 }
 
 public sealed record HistoryPointView(DateTimeOffset Time, double Min, double Avg, double Max);
@@ -158,6 +159,8 @@ public sealed class NmsClient : INmsClient
     public Task<List<SavedDashboard>> GetDashboardsAsync() => Get<List<SavedDashboard>>("api/dashboards");
     public Task SaveDashboardAsync(SavedDashboard dashboard) => Do(HttpMethod.Put, $"api/dashboards/{dashboard.Id}", dashboard);
     public Task DeleteDashboardAsync(Guid dashboard) => Do(HttpMethod.Delete, $"api/dashboards/{dashboard}");
+
+    public Task RemoveServerAsync(string server) => Do(HttpMethod.Delete, $"api/servers/{Uri.EscapeDataString(server)}");
 
     public Task<UiConfig> GetConfigAsync() => Get<UiConfig>("api/config");
     public Task<List<HistorySeriesView>> GetHistoryAsync(string metric, IEnumerable<string> devices, double minutes) =>

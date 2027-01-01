@@ -36,7 +36,8 @@ if [[ $sample == airport ]]; then config="$root/samples/airport"; else config="$
 mkdir -p "$logs"
 
 # Without this check, the servers would use whatever database is already on the port.
-for port in 5080 5081 55432; do
+# The ports are below those that the system hands out for outgoing connections, which could be taken at any moment.
+for port in 5080 5081 25432; do
     if (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null; then
         fail "Port $port is in use. If a demo is already running, close its app first."
     fi
@@ -91,10 +92,10 @@ ready() {
 }
 
 database=yes
-"$pg/pg_ctl" -D "$data" -l "$logs/database.log" -o "-p 55432 -h 127.0.0.1 -k ''" -w start > /dev/null ||
+"$pg/pg_ctl" -D "$data" -l "$logs/database.log" -o "-p 25432 -h 127.0.0.1 -k ''" -w start > /dev/null ||
     { tail -n 5 "$logs/database.log" >&2; fail 'The database did not start.'; }
 start simulator Simulator "$root/samples/simulated/$sample.yaml"
-export NMS_DATABASE='Host=127.0.0.1;Port=55432;Username=postgres;Database=postgres'
+export NMS_DATABASE='Host=127.0.0.1;Port=25432;Username=postgres;Database=postgres'
 export NMS_ADMIN_PASSWORD="$password" NMS_CONFIG="$config" NMS_CLUSTER_KEY
 NMS_CLUSTER_KEY="$(new_secret)"
 NMS_NODE_ID=nms-a NMS_URL=http://127.0.0.1:5080 NMS_TRAP_PORT=1162 NMS_LOG_PORT=1514 start nms-a Server

@@ -79,15 +79,21 @@ trapRules:
   # - { id: fan-failed, name: Fan failed, oid: 1.3.6.1.4.1.9999.1, severity: major, message: "{device}: fan failed" }
   # - { id: fan-ok, name: Fan OK, oid: 1.3.6.1.4.1.9999.2, clears: fan-failed }
 
-# Things the system itself notices. They stay until someone acknowledges them.
-# Message placeholders: {device} {address} {site} {parent} {port}
+# Things the system itself notices.
 eventRules:
   - id: new-device
     name: New device
-    event: deviceDiscovered          # only for automatic discoveries
+    event: deviceDiscovered          # only for automatic discoveries; stays until someone acknowledges it
     severity: minor
     notify: [popup]
-    message: "New device {device} on {parent}, port {port}"
+    message: "New device {device} on {parent}, port {port}"   # also {address} {site}
+
+  - id: server-failed
+    name: Server failed
+    event: serverFailed              # one of the monitoring servers; one that is stopped normally does not count
+    severity: major
+    notify: [popup]
+    message: "Server {server} is not responding"
 
 notificationChannels:
   - { id: popup, name: Desktop pop-up, type: desktop }

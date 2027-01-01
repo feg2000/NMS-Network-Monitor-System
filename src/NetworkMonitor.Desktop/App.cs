@@ -185,7 +185,13 @@ public sealed class Shell : UserControl
     private readonly ContentControl _screen = new() { Margin = new(8), HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly StackPanel _counts = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly TextBlock _title = Ui.Text("", 18, bold: true), _link = Ui.Text("", 12, Palette.Muted), _warning = Ui.Text("", 13, Brushes.White);
-    private readonly Border _banner, _side;
+    private readonly Border _banner, _side, _serverDot = new() { Width = 9, Height = 9, CornerRadius = new(5), VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _serverCount = Ui.Text("", 12, Palette.Muted);
+    private readonly Button _servers;
+    private readonly PathIcon _linkIcon = new()
+    {
+        Data = Geometry.Parse("M6 1 H18 V23 H6 Z M8.5 4 V6.5 H15.5 V4 Z M8.5 9 V11.5 H15.5 V9 Z M12 15 A2 2 0 1 0 12.01 15 Z"), Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center,
+    };
     private string _view = "";
     private string? _device;
     private string _menuVersion = "";
@@ -200,7 +206,11 @@ public sealed class Shell : UserControl
         _banner = new() { Background = Palette.Down, Padding = new(12, 6), Child = _warning, IsVisible = false };
 
         var header = new DockPanel { Background = Palette.Panel, Height = 54 };
-        var right = Ui.Row(_link, Ui.Button($"{user} ({state.Role})", () => Show("", new PasswordPage(state, user, () => OpenView(_view)))), Ui.Button("Sign out", () => _ = signOut()));
+        _servers = new() { Content = Ui.Row(_serverDot, _serverCount), Background = Brushes.Transparent, Padding = new(8, 6), VerticalAlignment = VerticalAlignment.Center };
+        _servers.Click += (_, _) => ShowServers();
+        ToolTip.SetTip(_servers, "Show the servers");
+        Avalonia.Automation.AutomationProperties.SetName(_servers, "Servers");
+        var right = Ui.Row(_linkIcon, _link, _servers, Ui.Button($"{user} ({state.Role})", () => Show("", new PasswordPage(state, user, () => OpenView(_view)))), Ui.Button("Sign out", () => _ = signOut()));
         right.Margin = new(0, 0, 14, 0);
         _title.Margin = new(16, 0, 24, 0);
         DockPanel.SetDock(right, Dock.Right);
@@ -385,7 +395,9 @@ public sealed class Shell : UserControl
         return button;
     }
 
-    private const string AccountsPlace = "/accounts", NewPlace = "/new-dashboard";
+    private const string AccountsPlace = "/accounts", NewPlace = "/new-dashboard", ServersPlace = "/servers";
+
+    private void ShowServers() => Show(ServersPlace, new ServersPage(_state));
 
     /// <summary>Shows a page that is not in the configuration. It stays open when a colleague changes that.</summary>
     private void Show(string place, Control page)
@@ -428,6 +440,11 @@ public sealed class Shell : UserControl
 
     public void OpenDevice(string id)
     {
+        if (ServerAlarms.Is(id))   // from an alarm about a server
+        {
+            ShowServers();
+            return;
+        }
         _device = id;
         BuildMenu();
         SetWatch(new() { Devices = [id] });
@@ -514,6 +531,12 @@ public sealed class Shell : UserControl
 
         var last = _state.Last;
         _link.Text = last is null ? "Connecting" : $"{last.Node}, {last.Time.ToLocalTime().ToString("T", CultureInfo.CurrentCulture)}";
+        _linkIcon.Foreground = last is null ? Palette.Unknown : _state.Linked ? Palette.Ok : Palette.Down;
+        ToolTip.SetTip(_linkIcon, last is null ? "Connecting" : _state.Linked ? $"Connected to {last.Node}" : $"The link to {last.Node} is lost");
+        var (working, expected) = ServersPage.Count(last);
+        _serverCount.Text = ServersPage.Summary(last);
+        (_serverDot.Background, _serverCount.Foreground) = !_state.Linked ? (Palette.Unknown, Palette.Muted) : working < expected ? (Palette.Series[1], Palette.Series[1]) : (Palette.Ok, Palette.Muted);
+        _servers.IsVisible = expected > 0;
         _warning.Text = last is null ? ""
             : !_state.Linked ? "The link to the servers is lost. What you see may be out of date. Reconnecting..."
             : !last.DatabaseOnline ? "The database is unreachable. Monitoring continues, but changes cannot be saved."

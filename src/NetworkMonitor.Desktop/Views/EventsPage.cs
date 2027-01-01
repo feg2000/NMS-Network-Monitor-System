@@ -88,7 +88,7 @@ public sealed class EventsPage : UserControl
         _report.IsVisible = true;
     }
 
-    private string NameOf(string device) => _state.Devices.GetValueOrDefault(device)?.Name ?? device;
+    private string NameOf(string device) => _state.NameOf(device);
 
     private EventQuery Query()
     {

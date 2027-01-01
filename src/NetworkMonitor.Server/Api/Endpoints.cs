@@ -255,6 +255,9 @@ public static class Endpoints
                 ? Save(config, http, "remove-network", network, new ConfigChange(ConfigStore.NetworkKind, network, null))
                 : Task.FromResult(Results.Problem("This network is allowed in a configuration file, so remove it there.", statusCode: 409))).For(Role.Admin);
 
+        app.MapDelete("/api/servers/{id}", async (string id, ConfigStore config, NpgsqlDataSource db, HttpContext http) =>
+            Outcome(await ClusterMembership.RemoveAsync(db, id, config.Current.System.Cluster.LeaseSeconds, http.Actor(), http.RequestAborted))).For(Role.Admin);
+
         app.MapGet("/api/users", async (Accounts accounts, HttpContext http) =>
             Results.Json(await accounts.ListAsync(http.RequestAborted), NmsJson.Options)).For(Role.Admin);
         app.MapPut("/api/users/{name}", async (string name, UserRequest request, Accounts accounts, HttpContext http) =>

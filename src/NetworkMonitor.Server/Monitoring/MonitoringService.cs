@@ -46,12 +46,21 @@ public sealed class MonitoringService(
     public HistoryBuffer Buffer => _buffer;
     public string Version { get; } = typeof(MonitoringService).Assembly.GetName().Version?.ToString() ?? "";
 
-    public List<NodeStatus> Nodes()
+    private volatile List<NodeStatus> _nodes = [];
+    public List<NodeStatus> Nodes() => _nodes;
+
+    private List<NodeStatus> FindNodes()
     {
         var hash = config.Current.FilesHash;
-        return [.. _cluster.LiveNodes.Select(n => new NodeStatus(n.Id,
-            n.Id == options.NodeId || _peersOnline.GetValueOrDefault(n.Id),
-            n.Id == options.NodeId ? _cluster.Owned.Count : 0, n.ConfigHash == hash))];
+        var devices = live.CountByServer();
+        return [.. _cluster.Known.Select(n =>
+        {
+            var (id, self) = (n.Info.Id, n.Info.Id == options.NodeId);
+            var linked = self || n.IsLive && _peersOnline.GetValueOrDefault(id);
+            var state = linked ? ServerState.Working : n.IsLive ? ServerState.NoLink : n.IsStopped ? ServerState.Stopped : ServerState.Failed;
+            return new NodeStatus(id, linked, self ? _cluster.Owned.Count : 0, !n.IsLive || n.Info.ConfigHash == hash, state,
+                n.IsLive ? devices.GetValueOrDefault(id) : 0, n.Info.Url, n.Info.Version, n.LastSeen);
+        })];
     }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -107,6 +116,7 @@ public sealed class MonitoringService(
             try
             {
                 await _cluster.TickAsync(ct);
+                await CheckServers(ct);
                 if (!DatabaseOnline) _log.LogInformation("The database is back.");
                 DatabaseOnline = true;
             }
@@ -114,6 +124,10 @@ public sealed class MonitoringService(
             {
                 if (DatabaseOnline) _log.LogWarning("The database is unreachable; polling continues. {Reason}", ex.Message);
                 DatabaseOnline = false;
+
+                // Nobody could report meanwhile. When the database is back, the others get the time to do so.
+                _watching = null;
+                _silent.Clear();
             }
             catch (OperationCanceledException) { return; }
 
@@ -139,6 +153,39 @@ public sealed class MonitoringService(
                 }
             }
             catch (OperationCanceledException) { return; }
+        }
+    }
+
+    // Servers that this one answers for, by the same shares as the devices, so that only one raises the alarm.
+    private readonly ConcurrentDictionary<string, byte> _servers = [];
+    private readonly Dictionary<string, DateTimeOffset> _silent = [];
+    private DateTimeOffset? _watching;
+
+    /// <summary>Raises an alarm when another server fails, and clears it when that one is back, was stopped properly or was removed.</summary>
+    private async Task CheckServers(CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var lease = TimeSpan.FromSeconds(config.Current.System.Cluster.LeaseSeconds);
+        _watching ??= now;
+        var nodes = _cluster.Known.ToDictionary(n => ServerAlarms.IdOf(n.Info.Id));
+        Forget([.. _servers.Keys.Where(id => !_cluster.Owns(id))]);
+        var gained = nodes.Keys.Union(await alarmStore.ServersWithAlarmsAsync(ct)).Where(id => _cluster.Owns(id) && !_servers.ContainsKey(id)).ToList();
+        if (gained.Count > 0) _engine.Restore(await alarmStore.OpenAsync(gained, ct));
+        foreach (var id in gained) _servers[id] = 0;
+
+        foreach (var id in _servers.Keys)
+        {
+            if (nodes.GetValueOrDefault(id) is not { IsLive: false, IsStopped: false } node)
+            {
+                _silent.Remove(id);
+                _engine.SetServer(ServerAlarms.NameOf(id), hasFailed: false, now);
+                continue;
+            }
+
+            // After a start, for example of the whole site, the others may need a moment longer.
+            _silent.TryAdd(id, now);
+            if (node.LastSeen > now - NodeStatus.GivenUp && now - _silent[id] >= lease && now - _watching >= lease * 6)
+                _engine.SetServer(ServerAlarms.NameOf(id), hasFailed: true, now);
         }
     }
 
@@ -205,7 +252,7 @@ public sealed class MonitoringService(
 
     private async Task ReleaseShards(IReadOnlyCollection<int> shards)
     {
-        var ids = _mine.Keys.Where(id => shards.Contains(_cluster.ShardOf(id))).ToList();
+        var ids = _mine.Keys.Concat(_servers.Keys).Where(id => shards.Contains(_cluster.ShardOf(id))).ToList();
         await StopWorkers(ids);
         await saver.SettleAsync(TimeSpan.FromSeconds(3));
         Forget(ids);
@@ -229,6 +276,7 @@ public sealed class MonitoringService(
         foreach (var id in ids)
         {
             _mine.TryRemove(id, out _);
+            _servers.TryRemove(id, out _);
             _states.TryRemove(id, out _);
             _connections.TryRemove(id, out _);
         }
@@ -353,6 +401,7 @@ public sealed class MonitoringService(
 
     private Task RefreshAlarms()
     {
+        _nodes = FindNodes();
         live.SetAlarms(options.NodeId, _engine.Current());
         var current = config.Current;
         live.RefreshAlarms(new(current.Config, current.Devices), _cluster.LiveNodes.Select(n => n.Id).Append(options.NodeId).ToHashSet());
@@ -512,7 +561,7 @@ public sealed class MonitoringService(
                 await config.ReloadAsync(ct);
                 while (true)
                 {
-                    foreach (var alarm in (await alarmStore.OpenAsync([.. _mine.Keys], ct)).Where(a => a.AcknowledgedAt is not null)) Acknowledged(alarm);
+                    foreach (var alarm in (await alarmStore.OpenAsync([.. _mine.Keys, .. _servers.Keys], ct)).Where(a => a.AcknowledgedAt is not null)) Acknowledged(alarm);
                     var until = DateTime.UtcNow.AddMinutes(1);
                     while (DateTime.UtcNow < until) await connection.WaitAsync(until - DateTime.UtcNow, ct);
                 }

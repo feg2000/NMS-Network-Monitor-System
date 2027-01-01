@@ -203,6 +203,7 @@ public sealed class EventStore(NpgsqlDataSource db)
             when 'remove-pattern-rule' then 'Alert deleted: ' || {Name}
             when 'allow-network' then 'Discover may now contact ' || target when 'remove-network' then 'Discover may no longer contact ' || target
             when 'save-dashboard' then 'Dashboard for everyone saved: ' || target when 'remove-dashboard' then 'Dashboard for everyone deleted: ' || target
+            when 'remove-server' then 'Server removed: ' || target
             when 'start-discovery' then 'Discovery started' when 'discovery' then 'Discovery updated the network' end
         """;
     private const string DeviceActions = "'device-settings', 'add-device', 'remove-device', 'approve-device', 'start-discovery', 'discovery'";
