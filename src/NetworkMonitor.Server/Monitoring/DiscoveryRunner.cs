@@ -265,7 +265,8 @@ public sealed class DiscoveryRunner(ConfigStore config, NpgsqlDataSource db, IHo
                 await crawler.ReadAddressesAsync(IPAddress.Parse(source.Address), PortOf(source), source.Credential!, ct);
 
         var result = await crawler.RunAsync(IPAddress.Parse(root.Address), ct);
-        var pinged = options.Ping ? await PingSilent(result, options, ct) : [];
+        var pinged = options.Ping ? await PingSilentAsync(result, options,
+            a => Pinger.TryAsync(a, TimeSpan.FromSeconds(options.TimeoutSeconds), 1, ct), ct) : [];
         if (!apply)
         {
             _pending = (result, root, pinged);
@@ -291,15 +292,18 @@ public sealed class DiscoveryRunner(ConfigStore config, NpgsqlDataSource db, IHo
     }
 
     /// <summary>Keys of the devices that ignore SNMP but answer ping. Only addresses the walk may contact are tried.</summary>
-    private static async Task<HashSet<string>> PingSilent(DiscoveryResult result, DiscoveryConfig options, CancellationToken ct)
+    public static async Task<HashSet<string>> PingSilentAsync(DiscoveryResult result, DiscoveryConfig options,
+        Func<IPAddress, Task<double?>> ping, CancellationToken ct)
     {
         using var gate = new SemaphoreSlim(options.MaxConcurrent);
         var answers = await Task.WhenAll(result.Nodes.Where(n => n is { Silent: true, Address: not null }).Select(async n =>
         {
             await gate.WaitAsync(ct);
-            try { return (n.Key, Answers: await Pinger.TryAsync(n.Address!, TimeSpan.FromSeconds(options.TimeoutSeconds), 1, ct) is not null); }
+            try { return (n.Key, Answers: await ping(n.Address!) is not null, Problem: ""); }
+            catch (PingUnavailable ex) { return (n.Key, Answers: false, Problem: ex.Message); }
             finally { gate.Release(); }
         }));
+        result.Warnings.AddRange(answers.Select(a => a.Problem).Where(p => p.Length > 0).Distinct());
         return [.. answers.Where(a => a.Answers).Select(a => a.Key)];
     }
 

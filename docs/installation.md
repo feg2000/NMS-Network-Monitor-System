@@ -152,7 +152,8 @@ Start-Service NetworkMonitor
 
 ### Linux
 
-Copy the folder `server` to `/opt/network-monitor`. The server needs the ICU libraries (`libicu` on most systems).
+Copy the folder `server` to `/opt/network-monitor`. The server needs the ICU libraries (`libicu` on most systems) and
+`ping` (`iputils` or `iputils-ping`).
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin nms

@@ -2,6 +2,7 @@ using System.Net;
 using NetworkMonitor.Core;
 using NetworkMonitor.Core.Configuration;
 using NetworkMonitor.Core.Discovery;
+using NetworkMonitor.Server.Monitoring;
 using Xunit;
 
 namespace NetworkMonitor.Tests;
@@ -171,5 +172,16 @@ public class NetworkCrawlerTests
         var limited = await Crawl(Chain(), o => o.MaxDevices = 2);
         Assert.Equal(2, limited.Nodes.Count);
         Assert.Contains(limited.Warnings, w => w.Contains("maxDevices"));
+    }
+
+    [Fact]
+    public async Task ServerWithoutPingStillDeliversWhatItFound()
+    {
+        var found = new DiscoveryResult([.. Enumerable.Range(1, 3).Select(i => new DiscoveredNode { Key = $"10.0.0.{i}", Address = IPAddress.Parse($"10.0.0.{i}"), Silent = true })], [], []);
+
+        var pinged = await DiscoveryRunner.PingSilentAsync(found, new(), _ => throw new PingUnavailable("Not found."), TestContext.Current.CancellationToken);
+
+        Assert.Empty(pinged);
+        Assert.Contains("iputils", Assert.Single(found.Warnings));
     }
 }
